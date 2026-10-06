@@ -72,8 +72,9 @@ class ConditionalBaselineModel(pl.LightningModule):
 
     def _compute_ar_rollout_loss(self, batch):
         """Autoregressive Windowed Flow (AR-WG) Loss Computation."""
-        # center window translations so frame 0 sits at (0, 0, 0)
-        anchor_trans = batch['trans'][:, 0:1, :]
+        # center window translations so frame 0 sits at (0, Y, 0)
+        anchor_trans = batch['trans'][:, 0:1, :].clone()
+        anchor_trans[:, :, 1] = 0.0  # Preserve absolute Y (height)
         trans_centered = batch['trans'] - anchor_trans
 
         x_1 = {'pose': batch['pose'], 'trans': trans_centered}
@@ -95,7 +96,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         x_tau_targ = mask(add(mul(x_0, 1 - tau), mul(x_1, tau)), M_targ)
         x_tau = add(x_tau_cond, x_tau_targ)
 
-        # TODO: optimize this for smoothing velocity field
+        # Optional smoothing noise to increase width of learned vector field paths
         x_tau = add_noise(x_tau, std=self.path_smoothing_noise)
 
         # Target Vector Field: (x_1 - x_0) * M_targ
@@ -251,8 +252,9 @@ class ConditionalBaselineModel(pl.LightningModule):
 
             window_pose[:, :self.prefix_len] = gen_pose[:, -self.prefix_len:]
             
-            # create locally centered prefix (starts at 0, 0, 0)
-            anchor_trans = gen_trans[:, -self.prefix_len : -self.prefix_len + 1]
+            # create locally centered prefix (starts at 0, Y, 0)
+            anchor_trans = gen_trans[:, -self.prefix_len : -self.prefix_len + 1].clone()
+            anchor_trans[:, :, 1] = 0.0  # Preserve absolute Y (height)
             window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:] - anchor_trans
             
             x1_window = {'pose': window_pose, 'trans': window_trans}
