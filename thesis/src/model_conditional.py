@@ -58,7 +58,6 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         self.evaluator = SMPLEvaluator()
 
-        # TODO: fix this
         pose_loss_scale = self.cfg['training'].get('pose_loss_scale', 5.0)
         self.pose_loss_fn = KinematicWeightedPoseLoss(
             scale_factor=pose_loss_scale, 

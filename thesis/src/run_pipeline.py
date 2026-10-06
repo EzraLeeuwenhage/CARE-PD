@@ -104,6 +104,8 @@ if __name__ == "__main__":
         accelerator="auto",
         devices=1,
         check_val_every_n_epoch=val_interval,
+        limit_train_batches=cfg['training'].get('limit_train_batches', None),  # % of train data per epoch
+        limit_val_batches=cfg['training'].get('limit_val_batches', None),    # % of val data per epoch
     )
 
     if not (resume_ckpt and resume_trainer_state):
