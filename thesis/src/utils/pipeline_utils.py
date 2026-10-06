@@ -393,10 +393,10 @@ def evaluate_standard_track(standard_data, vis_out_dir, step_name="Validation"):
     plot_clinical_metric_distributions(smpl_cache_data, vis_out_dir, distances_df=smpl_dist_df)
 
     metrics_dict = {
-        "eval_metrics/Mean_Norm_Wasserstein_H36M": float(h36m_dist_df["Norm_Wasserstein"].mean()),
-        "eval_metrics/Mean_KS_H36M": float(h36m_dist_df["KS_Stat"].mean()),
-        "eval_metrics/Mean_Norm_Wasserstein_SMPL": float(smpl_dist_df["Norm_Wasserstein"].mean()),
-        "eval_metrics/Mean_KS_SMPL": float(smpl_dist_df["KS_Stat"].mean()),
+        "eval_metrics_distributions/Mean_Norm_Wasserstein_H36M": float(h36m_dist_df["Norm_Wasserstein"].mean()),
+        "eval_metrics_distributions/Mean_KS_H36M": float(h36m_dist_df["KS_Stat"].mean()),
+        "eval_metrics_distributions/Mean_Norm_Wasserstein_SMPL": float(smpl_dist_df["Norm_Wasserstein"].mean()),
+        "eval_metrics_distributions/Mean_KS_SMPL": float(smpl_dist_df["KS_Stat"].mean()),
         "physical_realism/mean_floating_gt": float(np.nanmean(gt_h36m_data["overall"]["floating"])),
         "physical_realism/mean_floating_gen": float(np.nanmean(gen_h36m_data["overall"]["floating"])),
         "physical_realism/mean_foot_disp_gt": float(np.nanmean(gt_h36m_data["overall"]["mean_stance_displacement"])),

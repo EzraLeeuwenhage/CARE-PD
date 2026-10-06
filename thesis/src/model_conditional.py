@@ -205,12 +205,23 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         loss_total = ((1.0 - self.alpha_trans) * loss_pose) + (self.alpha_trans * loss_trans)
 
+        # L2 Gradient Norm Tracking w.r.t. trainable params
+        params = [p for p in self.parameters() if p.requires_grad]
+        grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
+        grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
+
+        grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
+        grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
+
         current_lr = self.optimizers().param_groups[0]['lr']
         self.log("train/lr", current_lr, on_step=False, on_epoch=True)
         
         self.log("train/loss_pose", loss_pose, on_step=False, on_epoch=True)
         self.log("train/loss_trans", loss_trans, on_step=False, on_epoch=True)
         self.log("train/loss_total", loss_total, on_step=False, on_epoch=True)
+
+        self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
+        self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
         return loss_total
 
     def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100):
@@ -295,31 +306,61 @@ class ConditionalBaselineModel(pl.LightningModule):
         
         return gen_dict['pose'], gen_dict['trans']
 
-    def _compute_window_ar_metrics(self, batch, gen_pose):
-        """Computes per window MPJAE and AR error accumulation for AR rollout models."""
+    def _compute_window_ar_metrics(self, batch, gen_pose, gen_trans):
+        """Computes per-window MPJAE and Translation MSE across AR rollout windows."""
         seq_lens = batch['seq_len']
-        gen_step = self.AR_window_size - self.prefix_len
-        max_windows = (seq_lens.max().item() - self.prefix_len) // gen_step
-        if max_windows < 1:
-            return {}
-
+        step_size = self.AR_window_size - self.prefix_len
+        prefix_len = self.prefix_len
         metrics = {}
-        win_errs = []
-        for k in range(max_windows):
-            w_start = self.prefix_len + k * gen_step
-            w_end = w_start + gen_step
-            valid_mask = seq_lens >= w_end
-            if not valid_mask.any():
-                continue
 
-            gt_win = batch['pose'][valid_mask, w_start:w_end].cpu()
-            gen_win = gen_pose[valid_mask, w_start:w_end].cpu()
-            err = self.evaluator.compute_mpjae(gt_win, gen_win) * (180.0 / math.pi)
-            metrics[f"val/mpjae_win{k}_deg"] = err
-            win_errs.append(err)
+        # Window 0: [prefix_len : prefix_len + step_size]
+        w0_end = prefix_len + step_size
+        w0_mask = seq_lens >= w0_end
+        if w0_mask.any():
+            w0_gt_p = batch['pose'][w0_mask, prefix_len:w0_end].cpu()
+            w0_gen_p = gen_pose[w0_mask, prefix_len:w0_end].cpu()
+            metrics["val/mpjae_win0_deg"] = self.evaluator.compute_mpjae(w0_gt_p, w0_gen_p) * (180.0 / math.pi)
 
-        if len(win_errs) >= 2:
-            metrics["val/ar_drift_ratio"] = win_errs[1] / (win_errs[0] + 1e-6)
+            w0_gt_t = batch['trans'][w0_mask, prefix_len:w0_end]
+            w0_gen_t = gen_trans[w0_mask, prefix_len:w0_end]
+            metrics["val/trans_mse_win0"] = F.mse_loss(w0_gen_t, w0_gt_t)
+
+        # Window 1: [prefix_len + step_size : prefix_len + 2 * step_size]
+        w1_end = prefix_len + 2 * step_size
+        w1_mask = seq_lens >= w1_end
+        if w1_mask.any():
+            w1_start = prefix_len + step_size
+            w1_gt_p = batch['pose'][w1_mask, w1_start:w1_end].cpu()
+            w1_gen_p = gen_pose[w1_mask, w1_start:w1_end].cpu()
+            metrics["val/mpjae_win1_deg"] = self.evaluator.compute_mpjae(w1_gt_p, w1_gen_p) * (180.0 / math.pi)
+
+            w1_gt_t = batch['trans'][w1_mask, w1_start:w1_end]
+            w1_gen_t = gen_trans[w1_mask, w1_start:w1_end]
+            metrics["val/trans_mse_win1"] = F.mse_loss(w1_gen_t, w1_gt_t)
+
+        # Last Window: terminal window per sequence for sequences with >= 2 windows
+        last_gt_p, last_gen_p = [], []
+        last_gt_t, last_gen_t = [], []
+        for i in range(batch['pose'].shape[0]):
+            l = seq_lens[i].item()
+            n_wins = (l - prefix_len) // step_size
+            if n_wins >= 2:
+                w_start = prefix_len + (n_wins - 1) * step_size
+                w_end = w_start + step_size
+                last_gt_p.append(batch['pose'][i:i+1, w_start:w_end])
+                last_gen_p.append(gen_pose[i:i+1, w_start:w_end])
+                last_gt_t.append(batch['trans'][i:i+1, w_start:w_end])
+                last_gen_t.append(gen_trans[i:i+1, w_start:w_end])
+
+        if len(last_gt_p) > 0:
+            last_gt_p_cat = torch.cat(last_gt_p, dim=0).cpu()
+            last_gen_p_cat = torch.cat(last_gen_p, dim=0).cpu()
+            metrics["val/mpjae_last_win_deg"] = self.evaluator.compute_mpjae(last_gt_p_cat, last_gen_p_cat) * (180.0 / math.pi)
+
+            last_gt_t_cat = torch.cat(last_gt_t, dim=0)
+            last_gen_t_cat = torch.cat(last_gen_t, dim=0)
+            metrics["val/trans_mse_last_win"] = F.mse_loss(last_gen_t_cat, last_gt_t_cat)
+
         return metrics
 
     def validation_step(self, batch, batch_idx):
@@ -353,7 +394,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("val/trans_mse", val_trans_mse, on_step=False, on_epoch=True, sync_dist=True)
 
         if self.gen_mode == 'ar_rollout':
-            for k, v in self._compute_window_ar_metrics(batch, gen_pose).items():
+            for k, v in self._compute_window_ar_metrics(batch, gen_pose, gen_trans).items():
                 self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
             
         return val_mpjae_deg

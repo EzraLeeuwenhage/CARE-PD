@@ -7,6 +7,7 @@ import random
 import time
 
 import torch
+import torch.nn.functional as F
 import wandb
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import Callback
@@ -178,20 +179,26 @@ class WandBEvaluationCallback(Callback):
 
         is_overfit = self.cfg['training'].get('overfit_severity_class', -1) >= 0
 
-        # Compute MPJAE on generated target frames only
+        # Compute MPJAE and Translation MSE on generated target frames
         prefix_len = self.cfg['windowing']['prefix_length']
         target_gt_pose = [p[:, prefix_len:] for p in data_dict["gt"]["pose"]]
         target_gen_pose = [p[:, prefix_len:] for p in data_dict["gen"]["pose"]]
+        target_gt_trans = [t[:, prefix_len:] for t in data_dict["gt"]["trans"]]
+        target_gen_trans = [t[:, prefix_len:] for t in data_dict["gen"]["trans"]]
 
         flat_gt_pose = torch.cat(target_gt_pose, dim=1)
         flat_gen_pose = torch.cat(target_gen_pose, dim=1)
+        flat_gt_trans = torch.cat(target_gt_trans, dim=1)
+        flat_gen_trans = torch.cat(target_gen_trans, dim=1)
         
         mpjae_rad = self.smpl_evaluator.compute_mpjae(flat_gt_pose, flat_gen_pose)
         mpjae_deg = mpjae_rad * (180.0 / np.pi)
+        overall_trans_mse = F.mse_loss(flat_gen_trans, flat_gt_trans).item()
     
         wandb_logs = {
             "epoch": display_epoch,
-            "eval_metrics/Overall_MPJAE_deg": mpjae_deg
+            "eval_metrics_mpjae/Overall_MPJAE_deg": mpjae_deg,
+            "eval_metrics_trans/Overall_Trans_MSE": overall_trans_mse,
         }
 
         if self.gen_mode == 'ar_rollout':
@@ -200,32 +207,45 @@ class WandBEvaluationCallback(Callback):
             # Window 0 (frames [prefix_len : prefix_len + step_size])
             w0_gt = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
             w0_gen = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
+            w0_gt_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
+            w0_gen_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
 
             # Window 1 (frames [prefix_len + step_size : prefix_len + 2 * step_size])
             w1_gt_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
             w1_gen_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
+            w1_gt_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
+            w1_gen_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
 
             # Last Window (terminal window per sequence for sequences with >= 2 windows)
             w_last_gt_list, w_last_gen_list = [], []
-            for p_gt, p_gen in zip(data_dict["gt"]["pose"], data_dict["gen"]["pose"]):
+            w_last_gt_trans_list, w_last_gen_trans_list = [], []
+            for p_gt, p_gen, t_gt, t_gen in zip(data_dict["gt"]["pose"], data_dict["gen"]["pose"], data_dict["gt"]["trans"], data_dict["gen"]["trans"]):
                 n_wins = (p_gt.shape[1] - prefix_len) // step_size
                 if n_wins >= 2:
                     w_start = prefix_len + (n_wins - 1) * step_size
                     w_end = w_start + step_size
                     w_last_gt_list.append(p_gt[:, w_start:w_end])
                     w_last_gen_list.append(p_gen[:, w_start:w_end])
+                    w_last_gt_trans_list.append(t_gt[:, w_start:w_end])
+                    w_last_gen_trans_list.append(t_gen[:, w_start:w_end])
 
             if w0_gt.shape[1] > 0 and len(w1_gt_list) > 0:
                 w0_err = self.smpl_evaluator.compute_mpjae(w0_gt, w0_gen) * (180.0 / np.pi)
                 w1_err = self.smpl_evaluator.compute_mpjae(torch.cat(w1_gt_list, dim=1), torch.cat(w1_gen_list, dim=1)) * (180.0 / np.pi)
-                wandb_logs["eval_metrics/MPJAE_win0_deg"] = w0_err
-                wandb_logs["eval_metrics/MPJAE_win1_deg"] = w1_err
+                wandb_logs["eval_metrics_mpjae/MPJAE_win0_deg"] = w0_err
+                wandb_logs["eval_metrics_mpjae/MPJAE_win1_deg"] = w1_err
+                wandb_logs["eval_metrics_trans/Trans_MSE_win0"] = F.mse_loss(w0_gen_trans, w0_gt_trans).item()
+                wandb_logs["eval_metrics_trans/Trans_MSE_win1"] = F.mse_loss(torch.cat(w1_gen_trans_list, dim=1), torch.cat(w1_gt_trans_list, dim=1)).item()
 
                 if len(w_last_gt_list) > 0:
                     w_last_gt = torch.cat(w_last_gt_list, dim=1)
                     w_last_gen = torch.cat(w_last_gen_list, dim=1)
                     w_last_err = self.smpl_evaluator.compute_mpjae(w_last_gt, w_last_gen) * (180.0 / np.pi)
-                    wandb_logs["eval_metrics/MPJAE_last_win_deg"] = w_last_err
+                    wandb_logs["eval_metrics_mpjae/MPJAE_last_win_deg"] = w_last_err
+
+                    w_last_gt_trans = torch.cat(w_last_gt_trans_list, dim=1)
+                    w_last_gen_trans = torch.cat(w_last_gen_trans_list, dim=1)
+                    wandb_logs["eval_metrics_trans/Trans_MSE_last_win"] = F.mse_loss(w_last_gen_trans, w_last_gt_trans).item()
 
         # Evaluate distributions
         if not is_overfit:
