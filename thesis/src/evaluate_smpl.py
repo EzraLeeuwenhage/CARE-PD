@@ -35,6 +35,7 @@ class SMPLEvaluator:
             'Right Body': [2, 5, 8, 11, 14, 17, 19, 21, 23]
         }
 
+        # Pelvis, Hips, Spine1, Knees, Ankles, Shoulders, Elbows
         self.HARD_MPJAE_JOINTS = [0, 1, 2, 3, 4, 5, 7, 8, 16, 17, 18, 19]
 
     # ---------
