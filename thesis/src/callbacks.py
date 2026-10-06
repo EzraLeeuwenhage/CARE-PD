@@ -58,6 +58,7 @@ class WandBEvaluationCallback(Callback):
         self.is_joint_model = cfg['model'].get('is_joint_model', False)
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
         self.anchors = {}
+        self.min_z = cfg['windowing'].get('min_z_travel', 0.5)
         
         self.val_epochs = []
         self.floating_gen_hist = []
@@ -74,17 +75,15 @@ class WandBEvaluationCallback(Callback):
         self.smpl_evaluator = SMPLEvaluator(fps=30)
 
     def _sample_anchors(self, trainer, pl_module):
-        """Samples and caches 1 anchor sequence per class.
-        
-        For one-shot generation, pre-computes x_0 for each anchor. 
-        For AR rollout, x_0 cannot be pre-computed and will be generated per window.
-        """
+        """Samples and caches 5 stratified anchors: 4 mobile (Classes 0-3) and 1 stationary."""
         val_loader = trainer.val_dataloaders
         if isinstance(val_loader, list): 
             val_loader = val_loader[0]
 
-        print("\n[W&B Callback] Sampling Anchor Sequences across Severity Classes...")
-        candidates = defaultdict(list)
+        print("\n[W&B Callback] Sampling 5 Stratified Anchor Sequences (4 Mobile, 1 Stationary)...")
+        mobile_candidates = defaultdict(list)
+        stationary_candidates = []
+
         for batch in val_loader:
             batch_size = batch['severity'].shape[0]
             for batch_idx in range(batch_size):
@@ -95,20 +94,41 @@ class WandBEvaluationCallback(Callback):
                         else (v[batch_idx] if isinstance(v, list) else v))
                     for k, v in batch.items()
                 }
-                candidates[sev_val].append(single_sequence)
+                l = single_sequence['seq_len'][0].item()
+                trans_seq = single_sequence['trans'][0, :l]
+                disp = float(torch.norm(trans_seq[-1] - trans_seq[0]).item())
+                single_sequence['displacement'] = disp
+
+                if disp >= self.min_z:
+                    mobile_candidates[sev_val].append(single_sequence)
+                else:
+                    stationary_candidates.append(single_sequence)
                 
-        # Randomly select one anchor sequence per severity class
-        for sev_val in sorted(candidates.keys()):
+        targets = {}
+        for c in [0, 1, 2, 3]:
+            if mobile_candidates[c]:
+                targets[c] = random.choice(mobile_candidates[c])
+            else:
+                print(f"  [Warning] No mobile sequence with disp >= {self.min_z}m found for Class {c}; falling back.")
+                targets[c] = random.choice(stationary_candidates)
+
+        if stationary_candidates:
+            targets["stationary"] = random.choice(stationary_candidates)
+        else:
+            print("  [Warning] No stationary sequence found in val_loader.")
+
+        for sev_key, cand in targets.items():
+            disp_val = cand.get('displacement', 0.0)
             single_sequence = {
                 k: v.to(pl_module.device) if torch.is_tensor(v) else v 
-                for k, v in random.choice(candidates[sev_val]).items()
+                for k, v in cand.items() if k != 'displacement'
             }
             
             # Generate and store a fixed random seed
             seed = random.randint(0, 1024)
             gen = torch.Generator(device=pl_module.device).manual_seed(seed)
             
-            # Pre-compute x_0 for one-shot, keep None for AR rollout (will be regenerated per window)
+            # Pre-compute x_0 for one-shot, keep None for AR rollout
             x_0 = None
             if self.gen_mode == 'one_shot':
                 x_0 = generate_x0(
@@ -118,14 +138,15 @@ class WandBEvaluationCallback(Callback):
                 
             y_0 = generate_label_prior(1, self.cfg['model'].get('num_classes', 4), pl_module.device, generator=gen)
 
-            self.anchors[sev_val] = {
+            self.anchors[sev_key] = {
                 "batch": single_sequence,
                 "seed": seed,
                 "x_0": x_0,
                 "y_0": y_0
             }
-            print(f"  -> Locked Random Anchor (Seed {seed}) for Severity Class {sev_val}")
-            print(f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']}")
+            label_name = f"Severity Class {sev_key}" if isinstance(sev_key, int) else "Stationary"
+            print(f"  -> Locked Random Anchor (Seed {seed}) for {label_name}")
+            print(f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: {disp_val:.2f}m")
 
     def on_validation_epoch_end(self, trainer, pl_module):
         if trainer.sanity_checking: return
@@ -213,11 +234,10 @@ class WandBEvaluationCallback(Callback):
             print(f"  [Time] SMPL to H36M Batch Conversion: {time.time() - conv_start:.2f}s")
 
             metric_start = time.time()
-            min_z = self.cfg['windowing'].get('min_z_travel', 0.5)
             memory_data["out_dir"] = self.cache_dir
             
             dist_metrics, vis_dir = evaluate_and_plot_distributions(
-                memory_data, min_z, self.is_joint_model, step_name=f"Epoch {display_epoch}"
+                memory_data, self.min_z, self.is_joint_model, step_name=f"Epoch {display_epoch}"
             )
             print(f"  [Time] Metric Extraction & Plots: {time.time() - metric_start:.2f}s")
 
@@ -232,18 +252,31 @@ class WandBEvaluationCallback(Callback):
                 self.foot_disp_gt_hist, self.foot_disp_gen_hist, self.vis_dir
             )
 
-            wandb_logs.update(dist_metrics)
-            if wandb.run is not None:
-                wandb_logs["eval_visuals/physical_realism_tracking"] = wandb.Image(str(tracking_path))
-                for img_path in vis_dir.glob("*.png"):
-                    wandb_logs[f"eval_visuals/{img_path.stem}"] = wandb.Image(str(img_path))
+            # Keep tracking plot in memory while removing raw scalar physical_realism uploads
+            dist_metrics_filtered = {k: v for k, v in dist_metrics.items() if not k.startswith("physical_realism/")}
+            wandb_logs.update(dist_metrics_filtered)
 
-        # Render Anchor GIFs
+            if wandb.run is not None:
+                wandb_logs["eval_physical_realism/physical_realism_tracking"] = wandb.Image(str(tracking_path))
+                for img_path in vis_dir.glob("*.png"):
+                    stem = img_path.stem
+                    if "stationary" in stem:
+                        wandb_logs[f"eval_stationary/{stem}"] = wandb.Image(str(img_path))
+                    elif "sequence_length" in stem:
+                        wandb_logs[f"eval_sequence_length/{stem}"] = wandb.Image(str(img_path))
+                    elif "smpl" in stem:
+                        wandb_logs[f"eval_smpl/{stem}"] = wandb.Image(str(img_path))
+                    elif "h36m" in stem:
+                        wandb_logs[f"eval_h36m/{stem}"] = wandb.Image(str(img_path))
+                    else:
+                        wandb_logs[f"eval_visuals/{stem}"] = wandb.Image(str(img_path))
+
+        # Render Anchor GIFs & 1D Kinematic Plots
         gif_start = time.time()
         self.smpl_model = self.smpl_model.to(pl_module.device)
         self.h36m_regressor = self.h36m_regressor.to(pl_module.device)
         
-        gif_paths = render_anchor_gifs(
+        gif_paths, kin_paths = render_anchor_gifs(
             anchors=self.anchors,
             pl_module=pl_module,
             is_joint_model=self.is_joint_model,
@@ -253,13 +286,20 @@ class WandBEvaluationCallback(Callback):
             display_epoch=display_epoch
         )
 
-        print(f"  [Time] Anchor GIF Rendering: {time.time() - gif_start:.2f}s")
+        print(f"  [Time] Anchor Video & 1D Kinematic Rendering: {time.time() - gif_start:.2f}s")
 
         # Log visualizations to W&B 
         for p, sev in zip(gif_paths, self.anchors.keys()):
             wandb_logs[f"eval_visuals/anchor_class_{sev}"] = wandb.Image(
                 str(p.resolve()),
                 caption=f"Severity Class {sev} (Epoch {display_epoch})"
+            )
+
+        # Log 1D kinematic signal plots
+        for p, sev in zip(kin_paths, self.anchors.keys()):
+            wandb_logs[f"eval_visuals/anchor_class_{sev}_kinematics"] = wandb.Image(
+                str(p.resolve()),
+                caption=f"1D Kinematics Class {sev} (Epoch {display_epoch})"
             )
 
         trainer.logger.experiment.log(wandb_logs, step=trainer.global_step)

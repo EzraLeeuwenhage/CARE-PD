@@ -3,6 +3,8 @@ from typing import Union
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
+import numpy as np
+from scipy.spatial.transform import Rotation
 
 
 def plot_sequence_length_distributions(
@@ -288,3 +290,67 @@ def plot_physical_realism_tracking(val_epochs, floating_gt, floating_gen, foot_d
     plt.close()
     
     return tracking_path
+
+def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
+    """Extracts unwrapped 1D Euler angles (in degrees) for a joint along a given axis."""
+    joint_data = pose_seq[:, joint_idx]
+    if joint_data.shape[-1] == 3:
+        rot = Rotation.from_rotvec(joint_data)
+    elif joint_data.shape[-1] == 6:
+        x_raw = joint_data[:, :3]
+        y_raw = joint_data[:, 3:6]
+        x = x_raw / (np.linalg.norm(x_raw, axis=-1, keepdims=True) + 1e-8)
+        z = np.cross(x, y_raw)
+        z = z / (np.linalg.norm(z, axis=-1, keepdims=True) + 1e-8)
+        y = np.cross(z, x)
+        rmat = np.stack([x, y, z], axis=-1)
+        rot = Rotation.from_matrix(rmat)
+    else:
+        raise ValueError(f"Unexpected joint vector dimension: {joint_data.shape[-1]}")
+
+    euler_deg = rot.as_euler("xyz", degrees=True)
+    unwrapped_rad = np.unwrap(np.radians(euler_deg[:, axis_idx]))
+    return np.degrees(unwrapped_rad)
+
+def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, sev_label, out_path):
+    """Generates a 5-panel stacked plot comparing GT and Generated 1D kinematics."""
+    JOINTS_MAP = {
+        "R_Hip": 2,
+        "L_Hip": 1,
+        "R_Knee": 5,
+        "L_Knee": 4,
+    }
+    
+    t_frames = np.arange(gt_pose.shape[0])
+
+    gt_z = gt_trans[:, 2] - gt_trans[0, 2]
+    gen_z = gen_trans[:, 2] - gen_trans[0, 2]
+
+    signals = [
+        (gt_z, gen_z, "Root Z Travel (m)", "Forward Travel (Z-axis)"),
+        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Hip"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Hip"], 0), "R_Hip Flexion (deg)", "Right Hip (X-Euler)"),
+        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Hip"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Hip"], 0), "L_Hip Flexion (deg)", "Left Hip (X-Euler)"),
+        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Knee"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Knee"], 0), "R_Knee Flexion (deg)", "Right Knee (X-Euler)"),
+        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Knee"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Knee"], 0), "L_Knee Flexion (deg)", "Left Knee (X-Euler)"),
+    ]
+
+    fig, axes = plt.subplots(5, 1, figsize=(13, 11), sharex=True)
+    fig.suptitle(f"Kinematic 1D Profiles (GT vs. Generated) | Anchor: {sev_label}", fontsize=13, fontweight='bold', y=0.99)
+
+    for ax, (gt_sig, gen_sig, ylabel, subtitle) in zip(axes, signals):
+        ax.plot(t_frames, gt_sig, color='cornflowerblue', linewidth=2.0, label='Ground Truth')
+        ax.plot(t_frames, gen_sig, color='salmon', linestyle='--', linewidth=2.0, label='Generated')
+        ax.axvspan(0, prefix_len, color='gray', alpha=0.18, label='Prefix Horizon (15f)')
+        ax.axvline(prefix_len, color='black', linestyle=':', linewidth=1.2)
+        ax.set_ylabel(ylabel, fontsize=10, fontweight='bold')
+        ax.set_title(subtitle, fontsize=10, loc='left', pad=4)
+        ax.grid(True, linestyle='--', alpha=0.5)
+
+    axes[-1].set_xlabel("Frame Index (30 FPS)", fontsize=11, fontweight='bold')
+    axes[0].legend(loc="upper left", framealpha=0.85)
+
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_path, dpi=200, bbox_inches='tight')
+    plt.close(fig)
+    return out_path

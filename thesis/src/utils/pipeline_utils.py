@@ -27,7 +27,8 @@ from thesis.src.utils.visualize_metrics.visualize_smpl_metric_dist import (
 )
 from thesis.src.utils.visualization_utils import (
     plot_stationary_sequence_eval_metrics, 
-    plot_sequence_length_distributions
+    plot_sequence_length_distributions,
+    plot_anchor_kinematics_1d
 )
 
 
@@ -57,8 +58,9 @@ def unpack_inference_outputs(outputs):
 
 # GIFS
 def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, h36m_regressor, display_epoch):
-    """Executes inference on anchor sequences, then renders all GIFs in parallel across CPU cores."""
+    """Executes inference on anchor sequences, then renders videos and 1D kinematic plots."""
     render_tasks = []
+    kin_plot_paths = []
 
     for sev_val, anchor_data in anchors.items():
         gen = torch.Generator(device=pl_module.device).manual_seed(anchor_data["seed"])
@@ -93,6 +95,20 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         gt_full_trans = anchor_data["batch"]['trans'][0, :l]
         gen_full_pose = gen_full_pose[0, :l]
         gen_full_trans = gen_full_trans[0, :l]
+
+        # Render 1D Kinematic profile (GT vs Generated)
+        kin_path = vis_dir / f"kinematics_1d_{sev_val}_epoch_{display_epoch}.png"
+        sev_label = f"Class {sev_val}" if isinstance(sev_val, int) else str(sev_val).capitalize()
+        plot_anchor_kinematics_1d(
+            gt_pose=gt_full_pose.detach().cpu().numpy(),
+            gt_trans=gt_full_trans.detach().cpu().numpy(),
+            gen_pose=gen_full_pose.detach().cpu().numpy(),
+            gen_trans=gen_full_trans.detach().cpu().numpy(),
+            prefix_len=pl_module.prefix_len,
+            sev_label=sev_label,
+            out_path=kin_path
+        )
+        kin_plot_paths.append(kin_path)
 
         # Reconstruct the exact Prior for visualization 
         if pl_module.gen_mode == 'one_shot':
@@ -136,14 +152,14 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         gif_path = vis_dir / f"anchor_class_{sev_val}_epoch_{display_epoch}.gif"
         render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val))
 
-    # Parallel CPU GIF Rendering across all 4 anchors
+    # Parallel CPU GIF Rendering across all anchors
     gif_paths = Parallel(n_jobs=min(4, len(render_tasks)))(
         delayed(render_three_way_gif)(
             t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5]
         ) for t in render_tasks
     )
 
-    return gif_paths
+    return gif_paths, kin_plot_paths
 
 # FORMAT CONVERSION
 def format_and_convert(data_dict, cfg, is_joint_model=False, save_to_disk=False):
@@ -368,11 +384,10 @@ def evaluate_standard_track(standard_data, vis_out_dir, step_name="Validation"):
 
     smpl_dist_df = comparator._format_results_to_dataframe(comparator.compare(gt_comp, gen_comp))
 
-    # plotting
-    plot_dataset_summary_stats(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
-    plot_pd_feature_violins(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
-    plot_dataset_summary_stats(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
-    plot_pd_feature_violins(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
+    # plot_dataset_summary_stats(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
+    # plot_pd_feature_violins(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
+    # plot_dataset_summary_stats(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
+    # plot_pd_feature_violins(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
     plot_pd_feature_comparison_plots(prepare_combined_dataframe(gt_h36m_data, gen_h36m_data), h36m_dist_df, vis_out_dir)
 
     plot_clinical_metric_distributions(smpl_cache_data, vis_out_dir, distances_df=smpl_dist_df)
