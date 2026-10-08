@@ -75,65 +75,115 @@ class WandBEvaluationCallback(Callback):
         self.h36m_regressor = torch.tensor(np.load('thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'), dtype=torch.float32)
         self.smpl_evaluator = SMPLEvaluator(fps=30)
 
-    def select_anchor_sequences(dataset, seed=568, min_disp=0.5):
-        rng = np.random.default_rng(seed)
-        used_keys = set()
-        anchors = {}
+    def _sample_anchors(self, trainer, pl_module):
+        """Samples and caches stratified anchors (single anchor in overfit mode, up to 5 in standard mode)."""
+        val_loader = trainer.val_dataloaders
+        if isinstance(val_loader, list): 
+            val_loader = val_loader[0]
 
-        # 1. Pre-partition candidate sequences by severity and movement
-        candidates_by_class = {cls_id: [] for cls_id in range(4)}
-        stationary_candidates = []
+        is_overfit = self.cfg['training'].get('overfit_severity_class', -1) >= 0
+        target_overfit_sev = self.cfg['training'].get('overfit_severity_class', 0)
 
-        for idx in range(len(dataset)):
-            item = dataset[idx]
-            key = item.get("seq_key", item.get("key", f"seq_{idx}"))
-            sev = int(item["severity"].item() if torch.is_tensor(item["severity"]) else item["severity"])
-            
-            # Compute net planar displacement (X-Z plane or Euclidean)
-            trans = item["trans"]
-            if torch.is_tensor(trans):
-                trans = trans.cpu().numpy()
-            
-            # Root net travel distance across full sequence
-            net_disp = np.linalg.norm(trans[-1, [0, 2]] - trans[0, [0, 2]])
-
-            if net_disp < min_disp:
-                stationary_candidates.append((key, idx, net_disp))
-            else:
-                if sev in candidates_by_class:
-                    candidates_by_class[sev].append((key, idx, net_disp))
-
-        # 2. Sample standard walking anchors for each Severity Class (0 to 3)
-        for cls_id in range(4):
-            valid = [c for c in candidates_by_class[cls_id] if c[0] not in used_keys]
-            if not valid:
-                # Fallback if all standard candidates were taken
-                valid = [c for c in candidates_by_class[cls_id]]
-                
-            if valid:
-                chosen = valid[rng.integers(0, len(valid))]
-                anchors[f"class_{cls_id}"] = chosen[1]  # store dataset index
-                used_keys.add(chosen[0])
-                print(f"  -> Locked Random Anchor (Seed {seed}) for Class {cls_id}: Key {chosen[0]} (Disp: {chosen[2]:.2f}m)")
-            else:
-                print(f"  [Warning] No walking candidate found for Class {cls_id}!")
-
-        # 3. Sample Stationary Anchor from remaining candidates
-        valid_stationary = [s for s in stationary_candidates if s[0] not in used_keys]
-        
-        # Fallback to any stationary sequence if all were exhausted
-        if not valid_stationary and stationary_candidates:
-            valid_stationary = stationary_candidates
-
-        if valid_stationary:
-            chosen_stat = valid_stationary[rng.integers(0, len(valid_stationary))]
-            anchors["stationary"] = chosen_stat[1]
-            used_keys.add(chosen_stat[0])
-            print(f"  -> Locked Random Anchor (Seed {seed}) for Stationary: Key {chosen_stat[0]} (Disp: {chosen_stat[2]:.2f}m)")
+        if is_overfit:
+            print(f"\n[W&B Callback] Sampling Overfit Anchor Sequence (Class {target_overfit_sev})...")
         else:
-            print(f"  [Warning] No stationary candidates available in dataset (disp < {min_disp}m).")
+            print("\n[W&B Callback] Sampling 5 Stratified Anchor Sequences (4 Mobile, 1 Stationary)...")
 
-        return anchors
+        mobile_candidates = defaultdict(list)
+        stationary_candidates = []
+        all_candidates = []
+
+        for batch in val_loader:
+            batch_size = batch['severity'].shape[0]
+            for batch_idx in range(batch_size):
+                sev_val = batch['severity'][batch_idx].item()
+               
+                single_sequence = {
+                    k: (v[batch_idx:batch_idx+1].cpu() if torch.is_tensor(v) 
+                        else (v[batch_idx] if isinstance(v, list) else v))
+                    for k, v in batch.items()
+                }
+                l = single_sequence['seq_len'][0].item()
+                raw_trans_seq = single_sequence['trans'][0, :l]
+
+                # Map to physical coordinates before calculating travel displacement
+                if getattr(pl_module, 'normalize', False) and pl_module.normalizer is not None:
+                    phys_trans = pl_module.normalizer.denormalize_trans(raw_trans_seq)
+                else:
+                    phys_trans = raw_trans_seq
+
+                if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
+                    phys_pos = torch.cumsum(phys_trans, dim=0)
+                    displacement = float(torch.norm(phys_pos[-1] - phys_pos[0]).item())
+                else:
+                    displacement = float(torch.norm(phys_trans[-1] - phys_trans[0]).item())
+
+                single_sequence['displacement'] = displacement
+                all_candidates.append(single_sequence)
+
+                if displacement >= self.min_z:
+                    mobile_candidates[sev_val].append(single_sequence)
+                else:
+                    stationary_candidates.append(single_sequence)
+                
+        targets = {}
+
+        if is_overfit:
+            # Overfit mode: lock anchor to available sequence of target class
+            if mobile_candidates[target_overfit_sev]:
+                targets[target_overfit_sev] = random.choice(mobile_candidates[target_overfit_sev])
+            elif all_candidates:
+                targets[target_overfit_sev] = random.choice(all_candidates)
+            else:
+                print(f"  [Warning] No sequence found in val_loader for overfit class {target_overfit_sev}.")
+        else:
+            # Standard mode: sample classes 0-3 with safe fallback cascade
+            for c in [0, 1, 2, 3]:
+                if mobile_candidates[c]:
+                    targets[c] = random.choice(mobile_candidates[c])
+                elif stationary_candidates:
+                    print(f"  [Warning] No mobile sequence with disp >= {self.min_z}m found for Class {c}; falling back to stationary.")
+                    targets[c] = random.choice(stationary_candidates)
+                elif all_candidates:
+                    print(f"  [Warning] No candidate found for Class {c}; falling back to available sequence.")
+                    targets[c] = random.choice(all_candidates)
+
+            if stationary_candidates:
+                targets["stationary"] = random.choice(stationary_candidates)
+            else:
+                print("  [Warning] No stationary sequence found in val_loader.")
+
+        for sev_key, cand in targets.items():
+            disp_val = cand.get('displacement', 0.0)
+            single_sequence = {
+                k: v.to(pl_module.device) if torch.is_tensor(v) else v 
+                for k, v in cand.items() if k != 'displacement'
+            }
+            
+            # Generate and store a fixed random seed
+            seed = random.randint(0, 1024)
+            gen = torch.Generator(device=pl_module.device).manual_seed(seed)
+            
+            # Pre-compute x_0 for one-shot, keep None for AR rollout
+            x_0 = None
+            if self.gen_mode == 'one_shot':
+                x_0 = generate_x0(
+                    single_sequence, pl_module.prefix_len, pl_module.prior_noise_scale, 
+                    generator=gen, use_cumsum=getattr(pl_module, 'use_cumsum_prior', False),
+                    normalize=getattr(pl_module, 'normalize', False)
+                )
+                
+            y_0 = generate_label_prior(1, self.cfg['model'].get('num_classes', 4), pl_module.device, generator=gen)
+
+            self.anchors[sev_key] = {
+                "batch": single_sequence,
+                "seed": seed,
+                "x_0": x_0,
+                "y_0": y_0
+            }
+            label_name = f"Severity Class {sev_key}" if isinstance(sev_key, int) else "Stationary"
+            print(f"  -> Locked Random Anchor (Seed {seed}) for {label_name}")
+            print(f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: {disp_val:.2f}m")
 
     def on_validation_epoch_end(self, trainer, pl_module):
         if trainer.sanity_checking: return
