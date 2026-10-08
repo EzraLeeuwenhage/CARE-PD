@@ -237,7 +237,7 @@ def analyze_spectral_bands(
     nfft = 2048
     f = np.fft.rfftfreq(nfft, d=1.0 / FPS)
 
-    # Define the 4 new frequency bands[cite: 11]
+    # Define the 4 new frequency bands
     mask_fog = (f >= 0) & (f <= f_fog)
     mask_rel = (f > f_fog) & (f <= f_rel)
     mask_fast = (f > f_rel) & (f <= f_fast)
@@ -250,7 +250,7 @@ def analyze_spectral_bands(
         if len(a) < 2:
             continue
 
-        # 1. PSD (Standard zero-mean, squared magnitude)[cite: 11]
+        # 1. PSD (Standard zero-mean, squared magnitude)
         a_psd_detrend = a - np.mean(a)
         A_psd = np.abs(np.fft.rfft(a_psd_detrend, n=nfft))
         PSD = (A_psd ** 2) / nfft
@@ -262,13 +262,13 @@ def analyze_spectral_bands(
         psd_fast_pwr = float(np.sum(PSD_norm[mask_fast]))
         psd_jit_pwr = float(np.sum(PSD_norm[mask_jit]))
 
-        # 2. Original SPARC (No detrending, A(0) norm)[cite: 11]
+        # 2. Original SPARC (No detrending, A(0) norm)
         sparc_orig, _, A_norm_orig, fc_orig = compute_parameterized_sparc(
             a_sig=a, fps=FPS, fc_max=f_max, amp_th=sparc_amp_th, detrend=False, fixed_nfft=nfft
         )
         sparc_orig_spectra_by_class[sev].append(A_norm_orig)
 
-        # 3. Detrended SPARC (|a - mean| MAD norm)[cite: 11]
+        # 3. Detrended SPARC (|a - mean| MAD norm)
         sparc_detr, _, A_norm_detr, fc_detr = compute_parameterized_sparc(
             a_sig=a, fps=FPS, fc_max=f_max, amp_th=sparc_amp_th, detrend=True, fixed_nfft=nfft
         )

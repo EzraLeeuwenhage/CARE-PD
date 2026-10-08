@@ -297,7 +297,7 @@ class H36MEvaluator:
         pelvis_y = np.mean(seq[:, self.PELVIS, 1]) 
         pelvis_v_x = np.gradient(pelvis_x) * self.fps
 
-        w0 = np.sqrt(9.81 / (pelvis_y + 1e-6))
+        w0 = np.sqrt(9.81 / np.clip(pelvis_y, a_min=1e-3, a_max=None))
         xcom = pelvis_x + (pelvis_v_x / w0)
 
         emos_at_strikes = []

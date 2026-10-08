@@ -108,7 +108,7 @@ def plot_dataset_summary_stats(df, output_dir, prefix="", dataset_label=""):
 def plot_pd_feature_violins(df, output_dir, prefix="", dataset_label=""):
     """
     Plots boxplot distributions for specified clinical features.
-    Seaborn handles NaNs natively during plotting.
+    Sanitizes NaNs prior to plotting to avoid empty artist crashes.
     """
     features = [
         {"key": "mean_step_length", "title": "Mean Step Length", "ylabel": "Length (m)"},
@@ -131,9 +131,16 @@ def plot_pd_feature_violins(df, output_dir, prefix="", dataset_label=""):
         ax = axes_flat[idx]
         key = feat_info["key"]
         
-        # Standardized boxplots across all features to prevent misleading density smearing
+        # Filter finite values for current feature
+        valid_df = df[np.isfinite(df[key])].dropna(subset=[key])
+
+        if valid_df.empty:
+            ax.text(0.5, 0.5, "No Valid Metric Data", ha='center', va='center', fontsize=11)
+            ax.set_title(feat_info["title"], fontsize=12, fontweight='bold', pad=10)
+            continue
+
         sns.boxplot(
-            data=df, 
+            data=valid_df, 
             x="Class_Label", 
             y=key, 
             ax=ax, 
@@ -213,13 +220,21 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
         return '#ff6666' # Red
 
     for feat_info in features:
-        # Create a fresh, standalone figure for each feature
-        fig, ax = plt.subplots(figsize=(8, 6))
         key = feat_info["key"]
+
+        # Ensure feature has finite values for plotting
+        valid_df = df[np.isfinite(df[key])].dropna(subset=[key])
+        
+        # If no valid data or only one source present, skip rendering to prevent boxprops crash
+        if valid_df.empty or valid_df["Source"].nunique() < 2:
+            print(f"  [Plot Notice] Skipping comparison boxplot for '{key}': insufficient non-NaN samples.")
+            continue
+
+        fig, ax = plt.subplots(figsize=(8, 6))
         
         # Side-by-side boxplots
         sns.boxplot(
-            data=df, x="Class_Label", y=key, hue="Source", 
+            data=valid_df, x="Class_Label", y=key, hue="Source", 
             ax=ax, order=labels,
             palette={"Ground Truth": "cornflowerblue", "Generated": "salmon"},
             showfliers=False
@@ -230,28 +245,29 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
         ax.set_xlabel("Severity Class\n(Sample sizes: GT / Generated)")
         ax.grid(axis='y', linestyle='--', alpha=0.5)
         
-        # Calculate text placement bounds based on actual data min/max
-        y_max = df[key].max()
-        y_min = df[key].min()
+        # Robust min/max bounds calculation ignoring NaNs
+        y_max = valid_df[key].max()
+        y_min = valid_df[key].min()
         y_range = max(y_max - y_min, 1e-5)
 
         # Increase top padding to make room for text balloons higher up
         ax.set_ylim(y_min - (y_range * 0.05), y_max + (y_range * 0.35))
 
-        # Plot the scoring text
+        # Annotate statistical distances
         x_ticks = [l.get_text() for l in ax.get_xticklabels()]
         for x_idx, label_text in enumerate(x_ticks):
-            sev_name = label_text.split('\n')[0] # Extract "Overall" or "Class 0"
+            sev_name = label_text.split('\n')[0]
             
             match = distances_df[(distances_df['Severity'] == sev_name) & (distances_df['Metric'] == key)]
             if not match.empty:
                 ks = match.iloc[0]['KS_Stat']
                 w = match.iloc[0]['Wasserstein']
                 
-                # Move text higher up: y_max + (y_range * 0.15)
-                ax.text(x_idx, y_max + (y_range * 0.15), f"K: {ks:.2f}\nW: {w:.2f}",
-                        ha='center', va='bottom', fontsize=10, fontweight='bold',
-                        bbox=dict(facecolor=get_color(ks), edgecolor='black', boxstyle='round,pad=0.3', alpha=0.9))
+                # Check for NaN distance values
+                if np.isfinite(ks) and np.isfinite(w):
+                    ax.text(x_idx, y_max + (y_range * 0.15), f"K: {ks:.2f}\nW: {w:.2f}",
+                            ha='center', va='bottom', fontsize=10, fontweight='bold',
+                            bbox=dict(facecolor=get_color(ks), edgecolor='black', boxstyle='round,pad=0.3', alpha=0.9))
 
         ax.legend(
             title="Data Source", 

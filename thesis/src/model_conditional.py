@@ -5,6 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import pytorch_lightning as pl
 
+from thesis.src.dataloader import MotionNormalizer
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.loss import KinematicWeightedPoseLoss, JOINT_MPJAE_WEIGHTS
 from thesis.src.model_backbones import (
@@ -21,33 +22,38 @@ from thesis.src.backbone_spatiotemporal import SpatioTemporalBackbone
 
 
 class ConditionalBaselineModel(pl.LightningModule):
-    """Baseline conditional generator model for comparison against better backbones and joint models."""
     def __init__(self, cfg):
         super().__init__()
-        self.save_hyperparameters(ignore=['cfg'])
+        self.save_hyperparameters(ignore=['cfg', 'normalizer'])
         self.save_hyperparameters({
             'cfg': cfg,
             'kinematic_weights': JOINT_MPJAE_WEIGHTS
         })
         self.cfg = cfg
+        
+        # Normalization and representation attributes
+        self.normalizer: MotionNormalizer = cfg.get('normalizer', None)
+        self.normalize = cfg['data'].get('normalize', False)
+        self.root_representation = cfg['data'].get('root_representation', 'absolute')
+        self.pose_loss_scale = cfg['training'].get('pose_loss_scale', 5.0)
+
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
         self.lr = cfg['training'].get('learning_rate', 0.001)
         self.alpha_trans = cfg['training'].get('alpha_trans', 0.15) 
         self.alpha_label = cfg['training'].get('alpha_label', 0.50)
         self.num_steps = cfg['sampling'].get('num_steps', 100)
 
-        self.AR_window_size = self.cfg['windowing'].get('total_window_size', 60)
+        self.AR_window_size = cfg['windowing'].get('total_window_size', 60)
         self.prefix_len = cfg['windowing'].get('prefix_length', 15)
         self.prior_noise_scale = cfg['training'].get('prior_noise_scale', 1.0)
         self.use_cumsum_prior = cfg['training'].get('use_cumsum_prior', False)
         self.path_smoothing_noise = cfg['training'].get('path_smoothing_noise', 0.005)
-        self.prefix_noise_std = self.cfg['training'].get('prefix_noise_std', 0.05)
+        self.prefix_noise_std = cfg['training'].get('prefix_noise_std', 0.05)
 
         hidden_dim = cfg['model'].get('hidden_dim', 1024)
         class_embed_dim = cfg['model'].get('class_embed_dim', 64)
         time_embed_dim = cfg['model'].get('time_embed_dim', 64)
         
-        # Select backbone architecture
         self.backbone_type = cfg['model'].get('backbone_type', 'mlp')
         if self.backbone_type == 'spatiotemporal':
             self.backbone = SpatioTemporalBackbone(cfg)
@@ -58,9 +64,8 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         self.evaluator = SMPLEvaluator()
 
-        pose_loss_scale = self.cfg['training'].get('pose_loss_scale', 5.0)
         self.pose_loss_fn = KinematicWeightedPoseLoss(
-            scale_factor=pose_loss_scale, 
+            scale_factor=self.pose_loss_scale, 
             pose_dim=self.backbone.pose_dim
         )
 
@@ -72,20 +77,24 @@ class ConditionalBaselineModel(pl.LightningModule):
 
     def _compute_ar_rollout_loss(self, batch):
         """Autoregressive Windowed Flow (AR-WG) Loss Computation."""
-        # center window translations so frame 0 sits at (0, Y, 0)
-        anchor_trans = batch['trans'][:, 0:1, :].clone()
-        anchor_trans[:, :, 1] = 0.0  # Preserve absolute Y (height)
-        trans_centered = batch['trans'] - anchor_trans
+        if not self.normalize and self.root_representation == 'absolute':
+            anchor_trans = batch['trans'][:, 0:1, :].clone()
+            anchor_trans[:, :, 1] = 0.0
+            trans_input = batch['trans'] - anchor_trans
+        else:
+            trans_input = batch['trans']
 
-        x_1 = {'pose': batch['pose'], 'trans': trans_centered}
+        x_1 = {'pose': batch['pose'], 'trans': trans_input}
         severity_score = batch['severity']
         batch_size = severity_score.shape[0]
 
         M_cond = batch['cond_mask']
         M_targ = ~M_cond
 
-        # Sample prior (x_0) and FM time (tau)
-        x_0 = generate_x0(x_1, self.prefix_len, self.prior_noise_scale, use_cumsum=self.use_cumsum_prior)
+        x_0 = generate_x0(
+            x_1, self.prefix_len, self.prior_noise_scale, 
+            use_cumsum=self.use_cumsum_prior, normalize=self.normalize
+        )
         tau = torch.rand(batch_size, 1, device=self.device)
 
         # Add noise to prefix frames to mitigate exposure bias
@@ -110,8 +119,15 @@ class ConditionalBaselineModel(pl.LightningModule):
         _, _, trans_dim = v_pred['trans'].shape
         # valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
-        
+
+        # # Switch between normal weighted MSE and KinematicWeightedPoseLoss
+        # if self.normalize:
+        #     loss_pose = self.pose_loss_scale * (
+        #         F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
+        #     )
+        # else:
         loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
+
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
 
         # Quick sanity check
@@ -119,14 +135,14 @@ class ConditionalBaselineModel(pl.LightningModule):
             # magnitude similarty to rule out 0 velocity prediction
             v_mag = torch.norm(v_pred_masked['pose'], p=2, dim=-1).mean()
             u_mag = torch.norm(u_true['pose'], p=2, dim=-1).mean()
-            self.log("diag/v_pred_mag", v_mag, on_step=False, on_epoch=True)
-            self.log("diag/u_true_mag", u_mag, on_step=False, on_epoch=True)
+            self.log("diag/v_pose_mag", v_mag, on_step=False, on_epoch=True)
+            self.log("diag/u_pose_mag", u_mag, on_step=False, on_epoch=True)
 
             # similarity of direction of velocities to rule out vectors pointing in arbitraty directions
             v_flat = v_pred_masked['pose'].reshape(batch_size, -1)
             u_flat = u_true['pose'].reshape(batch_size, -1)
             cos_sim = F.cosine_similarity(v_flat, u_flat, dim=-1).mean()
-            self.log("diag/cos_sim", cos_sim, on_step=False, on_epoch=True)
+            self.log("diag/pose_cos_sim", cos_sim, on_step=False, on_epoch=True)
 
             # Translation diagnostics
             v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
@@ -150,8 +166,10 @@ class ConditionalBaselineModel(pl.LightningModule):
         M_static = M_cond | M_pad
         M_targ = ~M_static
 
-        # Sample prior (x_0) and FM time (tau)
-        x_0 = generate_x0(x_1, self.prefix_len, self.prior_noise_scale, use_cumsum=self.use_cumsum_prior)
+        x_0 = generate_x0(
+            x_1, self.prefix_len, self.prior_noise_scale, 
+            use_cumsum=self.use_cumsum_prior, normalize=self.normalize
+        )
         tau = torch.rand(batch_size, 1, device=self.device)
 
         # Define x_tau: x_1 * M_static + ((1 - tau) * x_0 + tau * x_1) * M_targ
@@ -166,10 +184,19 @@ class ConditionalBaselineModel(pl.LightningModule):
         v_pred = self(x_tau, tau, severity_score)
         v_pred_masked = mask(v_pred, M_targ)
 
+        # _, _, num_joints, pose_dim = v_pred['pose'].shape
         _, _, trans_dim = v_pred['trans'].shape
+        # valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
-        
+
+        # # Switch between normal weighted MSE and KinematicWeightedPoseLoss
+        # if self.normalize:
+        #     loss_pose = self.pose_loss_scale * (
+        #         F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
+        #     )
+        # else:
         loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
+
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
 
         # Quick sanity check
@@ -177,14 +204,14 @@ class ConditionalBaselineModel(pl.LightningModule):
             # magnitude similarty to rule out 0 velocity prediction
             v_mag = torch.norm(v_pred_masked['pose'], p=2, dim=-1).mean()
             u_mag = torch.norm(u_true['pose'], p=2, dim=-1).mean()
-            self.log("diag/v_pred_mag", v_mag, on_step=False, on_epoch=True)
-            self.log("diag/u_true_mag", u_mag, on_step=False, on_epoch=True)
+            self.log("diag/v_pose_mag", v_mag, on_step=False, on_epoch=True)
+            self.log("diag/u_pose_mag", u_mag, on_step=False, on_epoch=True)
 
             # similarity of direction of velocities to rule out vectors pointing in arbitraty directions
             v_flat = v_pred_masked['pose'].reshape(batch_size, -1)
             u_flat = u_true['pose'].reshape(batch_size, -1)
             cos_sim = F.cosine_similarity(v_flat, u_flat, dim=-1).mean()
-            self.log("diag/cos_sim", cos_sim, on_step=False, on_epoch=True)
+            self.log("diag/pose_cos_sim", cos_sim, on_step=False, on_epoch=True)
 
             # Translation diagnostics
             v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
@@ -209,7 +236,6 @@ class ConditionalBaselineModel(pl.LightningModule):
         params = [p for p in self.parameters() if p.requires_grad]
         grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
         grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
-
         grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
         grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
 
@@ -241,11 +267,10 @@ class ConditionalBaselineModel(pl.LightningModule):
         return x_tau
 
     def _run_ar_inference(self, batch, num_steps=100, generator=None):
-        """Generates target sequence autoregressively using locally centered sliding windows."""
+        """Generates target sequence autoregressively and maps to physical space."""
         true_dict = {'pose': batch['pose'], 'trans': batch['trans']}
         severity_score = batch['severity']
         batch_size = severity_score.shape[0]
-        
         max_seq_length = batch['seq_len'].max().item()
         
         gen_pose = true_dict['pose'][:, :self.prefix_len]
@@ -262,31 +287,49 @@ class ConditionalBaselineModel(pl.LightningModule):
             window_trans = torch.zeros((batch_size, self.AR_window_size, 3), device=self.device)
 
             window_pose[:, :self.prefix_len] = gen_pose[:, -self.prefix_len:]
-            
-            # create locally centered prefix (starts at 0, Y, 0)
-            anchor_trans = gen_trans[:, -self.prefix_len : -self.prefix_len + 1].clone()
-            anchor_trans[:, :, 1] = 0.0  # Preserve absolute Y (height)
-            window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:] - anchor_trans
+
+            # Anchor translation when using absolute coordinates
+            if not self.normalize and self.root_representation == 'absolute':
+                anchor_trans = gen_trans[:, -self.prefix_len : -self.prefix_len + 1].clone()
+                anchor_trans[:, :, 1] = 0.0
+                window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:] - anchor_trans
+            else:
+                window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:]
             
             x1_window = {'pose': window_pose, 'trans': window_trans}
             
             x0_window = generate_x0(
                 x1_window, self.prefix_len, self.prior_noise_scale, 
-                generator=generator, use_cumsum=self.use_cumsum_prior
+                generator=generator, use_cumsum=self.use_cumsum_prior, normalize=self.normalize
             )
             x_tau = add(mask(x1_window, M_cond), mask(x0_window, M_targ))
             
             x1 = self.solve_ODE(x_tau, severity_score, M_targ, num_steps)
 
-            # Restore continuous global world coordinates
-            new_trans_world = x1['trans'][:, self.prefix_len:] + anchor_trans
+            if not self.normalize and self.root_representation == 'absolute':
+                new_trans = x1['trans'][:, self.prefix_len:] + anchor_trans
+            else:
+                new_trans = x1['trans'][:, self.prefix_len:]
+
             gen_pose = torch.cat([gen_pose, x1['pose'][:, self.prefix_len:]], dim=1)
-            gen_trans = torch.cat([gen_trans, new_trans_world], dim=1)
-        
+            gen_trans = torch.cat([gen_trans, new_trans], dim=1)
+
+        # Denormalize features back to physical space if normalized
+        if self.normalize and self.normalizer is not None:
+            gen_pose = self.normalizer.denormalize_pose(gen_pose[:, :max_seq_length])
+            gen_trans = self.normalizer.denormalize_trans(gen_trans[:, :max_seq_length])
+        else:
+            gen_pose = gen_pose[:, :max_seq_length]
+            gen_trans = gen_trans[:, :max_seq_length]
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gen_trans = torch.cumsum(gen_trans, dim=1)
+
         return gen_pose[:, :max_seq_length], gen_trans[:, :max_seq_length]
 
     def _run_oneshot_inference(self, batch, num_steps=100, x_0=None, generator=None):
-        """Generates the target sequence globally in a single pass."""
+        """Generates target sequence globally and maps to physical space."""
         true_dict = {'pose': batch['pose'], 'trans': batch['trans']}
         severity_score = batch['severity']
         
@@ -298,13 +341,25 @@ class ConditionalBaselineModel(pl.LightningModule):
         if x_0 is None:
             x_0 = generate_x0(
                 true_dict, self.prefix_len, self.prior_noise_scale, 
-                generator=generator, use_cumsum=self.use_cumsum_prior
+                generator=generator, use_cumsum=self.use_cumsum_prior, normalize=self.normalize
             )
 
         x_tau = add(mask(true_dict, M_static), mask(x_0, M_targ))
         gen_dict = self.solve_ODE(x_tau, severity_score, M_targ, num_steps)
-        
-        return gen_dict['pose'], gen_dict['trans']
+
+        gen_pose = gen_dict['pose']
+        gen_trans = gen_dict['trans']
+
+        # Denormalize features back to physical space if normalized
+        if self.normalize and self.normalizer is not None:
+            gen_pose = self.normalizer.denormalize_pose(gen_pose)
+            gen_trans = self.normalizer.denormalize_trans(gen_trans)
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gen_trans = torch.cumsum(gen_trans, dim=1)
+
+        return gen_pose, gen_trans
 
     def _compute_window_ar_metrics(self, batch, gen_pose, gen_trans):
         """Computes per-window MPJAE and Translation MSE across AR rollout windows."""
@@ -364,7 +419,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         return metrics
 
     def validation_step(self, batch, batch_idx):
-        """Automated validation step solving AR-WG iterative paths or OS-SG global paths."""
+        """Validation step comparing physical outputs against ground truth."""
         seq_len = batch['seq_len']
         batch_size = batch['severity'].shape[0]
         
@@ -373,13 +428,24 @@ class ConditionalBaselineModel(pl.LightningModule):
         elif self.gen_mode == 'ar_rollout':
             gen_pose, gen_trans = self._run_ar_inference(batch, self.num_steps)
 
-        # Extract only the valid frames per sequence
+        # Denormalize batch ground truth if normalized
+        if self.normalize and self.normalizer is not None:
+            gt_pose = self.normalizer.denormalize_pose(batch['pose'])
+            gt_trans = self.normalizer.denormalize_trans(batch['trans'])
+        else:
+            gt_pose = batch['pose']
+            gt_trans = batch['trans']
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gt_trans = torch.cumsum(gt_trans, dim=1)
+
         gt_pose_list, gen_pose_list, gt_trans_list, gen_trans_list = [], [], [], []
         for i in range(batch_size):
             l = seq_len[i].item()
-            gt_pose_list.append(batch['pose'][i:i+1, self.prefix_len:l])
+            gt_pose_list.append(gt_pose[i:i+1, self.prefix_len:l])
             gen_pose_list.append(gen_pose[i:i+1, self.prefix_len:l])
-            gt_trans_list.append(batch['trans'][i:i+1, self.prefix_len:l])
+            gt_trans_list.append(gt_trans[i:i+1, self.prefix_len:l])
             gen_trans_list.append(gen_trans[i:i+1, self.prefix_len:l])
 
         gt_pose_flat = torch.cat(gt_pose_list, dim=1).cpu()
@@ -394,7 +460,8 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("val/trans_mse", val_trans_mse, on_step=False, on_epoch=True, sync_dist=True)
 
         if self.gen_mode == 'ar_rollout':
-            for k, v in self._compute_window_ar_metrics(batch, gen_pose, gen_trans).items():
+            gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
+            for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
                 self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
             
         return val_mpjae_deg

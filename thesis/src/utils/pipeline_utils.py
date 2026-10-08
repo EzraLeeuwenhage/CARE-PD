@@ -13,7 +13,7 @@ from smplx.body_models import SMPL
 from thesis.src.evaluate_h36m import H36MEvaluator
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.evaluate_distributions import DistributionComparator
-from thesis.src.generate_prior import generate_motion_prior_from_prefix
+from thesis.src.generate_prior import generate_motion_prior
 from thesis.src.utils.geometry_utils import batched_forward_to_h36m
 
 from thesis.src.utils.rendering.render_h36m_gif import render_three_way_gif
@@ -93,6 +93,15 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         l = anchor_data["batch"]['seq_len'][0].item()
         gt_full_pose = anchor_data["batch"]['pose'][0, :l]
         gt_full_trans = anchor_data["batch"]['trans'][0, :l]
+
+        # Denormalize ground truth and integrate velocities to match generated physical output
+        if getattr(pl_module, 'normalize', False) and getattr(pl_module, 'normalizer', None) is not None:
+            gt_full_pose = pl_module.normalizer.denormalize_pose(gt_full_pose)
+            gt_full_trans = pl_module.normalizer.denormalize_trans(gt_full_trans)
+
+        if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
+            gt_full_trans = torch.cumsum(gt_full_trans, dim=0)
+
         gen_full_pose = gen_full_pose[0, :l]
         gen_full_trans = gen_full_trans[0, :l]
 
@@ -110,12 +119,24 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         )
         kin_plot_paths.append(kin_path)
 
-        # Reconstruct the exact Prior for visualization 
+        # Reconstruct the exact Prior for visualization
         if pl_module.gen_mode == 'one_shot':
-            prior_full_pose = torch.cat([gt_full_pose[:pl_module.prefix_len], 
-                                         anchor_data["x_0"]['pose'][0, pl_module.prefix_len:l]], dim=0)
-            prior_full_trans = torch.cat([gt_full_trans[:pl_module.prefix_len], 
-                                          anchor_data["x_0"]['trans'][0, pl_module.prefix_len:l]], dim=0)
+            # For one-shot inference, use precomputed x_0 from anchor data
+            x0_pose = anchor_data["x_0"]['pose'][0, pl_module.prefix_len:l]
+            x0_trans = anchor_data["x_0"]['trans'][0, pl_module.prefix_len:l]
+
+            if getattr(pl_module, 'normalize', False) and getattr(pl_module, 'normalizer', None) is not None:
+                x0_pose = pl_module.normalizer.denormalize_pose(x0_pose)
+                x0_trans = pl_module.normalizer.denormalize_trans(x0_trans)
+
+            if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
+                prefix_anchor = gt_full_trans[pl_module.prefix_len - 1:pl_module.prefix_len]
+                prior_target_trans = prefix_anchor + torch.cumsum(x0_trans, dim=0)
+            else:
+                prior_target_trans = x0_trans
+
+            prior_full_pose = torch.cat([gt_full_pose[:pl_module.prefix_len], x0_pose], dim=0)
+            prior_full_trans = torch.cat([gt_full_trans[:pl_module.prefix_len], prior_target_trans], dim=0)
         else:
             # For AR rollout, reconstruct the prior by generating it window-by-window with the same random seed
             prior_gen = torch.Generator(device=pl_module.device).manual_seed(anchor_data["seed"])
@@ -130,7 +151,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
                 target_frames = min(pl_module.AR_window_size - pl_module.prefix_len, l - curr_idx)
                 
                 use_cumsum = getattr(pl_module, 'use_cumsum_prior', False)
-                prior_dict = generate_motion_prior_from_prefix(
+                prior_dict = generate_motion_prior(
                     window_prefix_pose, window_prefix_trans, target_frames,
                     prior_noise_scale=pl_module.prior_noise_scale, generator=prior_gen,
                     use_cumsum=use_cumsum

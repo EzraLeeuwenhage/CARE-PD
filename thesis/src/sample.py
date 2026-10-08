@@ -35,12 +35,23 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
             
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
         batch_size = batch['severity'].shape[0]
+
+        # Map batch ground truth to physical space if normalized
+        batch_gt_pose = batch['pose']
+        batch_gt_trans = batch['trans']
+
+        if getattr(model, 'normalize', False) and getattr(model, 'normalizer', None) is not None:
+            batch_gt_pose = model.normalizer.denormalize_pose(batch_gt_pose)
+            batch_gt_trans = model.normalizer.denormalize_trans(batch_gt_trans)
+
+        if getattr(model, 'root_representation', 'absolute') == 'velocity':
+            batch_gt_trans = torch.cumsum(batch_gt_trans, dim=1)
         
         # Store unpadded ground truth sequences
         for b_idx in range(batch_size):
             l = batch['seq_len'][b_idx].item()
-            all_gt_pose.append(batch['pose'][b_idx:b_idx+1, :l].cpu())
-            all_gt_trans.append(batch['trans'][b_idx:b_idx+1, :l].cpu())
+            all_gt_pose.append(batch_gt_pose[b_idx:b_idx+1, :l].cpu())
+            all_gt_trans.append(batch_gt_trans[b_idx:b_idx+1, :l].cpu())
         all_gt_severities.extend(batch['severity'].cpu().tolist())
 
         if is_joint_model and model.gen_mode == 'one_shot':

@@ -1,5 +1,5 @@
 model:
-  name: "AR-SpatioTemporal-3D-(smaller)"
+  name: "AR-SpatioTemporal-3D-(normalized+velocity)"
   generation_mode: "ar_rollout"       # Switch between "ar_rollout" and "one_shot"
   backbone_type: "spatiotemporal"     # Switch between "mlp" and "spatiotemporal"
   is_joint_model: false
@@ -11,8 +11,10 @@ model:
   num_classes: 4
 
 data:
-  representation: "3D"          # Switch between 6D and 3D SMPL for model input (also update smpl path)
-  num_joints: 24                # for 3D, use 24, otherwise 25 joints
+  representation: "3D"              # Switch between 6D and 3D SMPL for model input (also update smpl path)
+  num_joints: 24                    # for 3D, use 24, otherwise 25 joints
+  root_representation: "velocity"   # Options: "velocity" | "absolute"
+  normalize: true                   # Enables global Z-score scaling
   smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
   patient_prefix: "all"
   severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
@@ -31,13 +33,16 @@ training:
   overfit_severity_class: -1    # Set to '-1' for standard training runs, or [0-3] to overfit
   overfit_seed: 42
 
-  # Path to .ckpt file to continue from (or null to train from scratch)
-  resume_checkpoint: "thesis/data/processed/AR-SpatioTemporal-3D-(smaller)/checkpoints/best-449-0.00.ckpt"        
-  resume_trainer_state: true    # false: warm-start weights for N new epochs; true: restore optimizer & epoch count
-  resume_wandb_id: "abc123xy"   # run id for wandb to resume logging to the same run (or null to start a new run) 
+  # Process 100% of the dataset
+  limit_train_batches: null
+  limit_val_batches: null
+
+  resume_checkpoint: null
+  resume_trainer_state: false   # false: warm-start weights for N new epochs; true: restore optimizer & epoch count
+  resume_wandb_id: null         # run id for wandb to resume logging to the same run (or null to start a new run)
 
   prefix_noise_std: 0.05        # Used for AR exposure bias mitigation
-  path_smoothing_noise: 0.0     # TODO: test with this stuff
+  path_smoothing_noise: 0.0     
 
   prior_noise_scale: 1.0        # Used for informed prior generation
   use_cumsum_prior: true        # Set to true to have prefix accumulate noise over time
@@ -53,15 +58,15 @@ training:
   test_split: 0.2
 
   log_interval: 10
-  val_interval: 50
-  wandb_val_interval: 500   
-  eval_batches: -1              # where '-1' means all batches in the validation set
+  val_interval: 25
+  wandb_val_interval: 500       # Frequent enough for continuous anchor tracking without excessive overhead
+  eval_batches: -1              # -1 validates the entire validation split
   eval_batch_size: 32
-  num_workers: 8
+  num_workers: 4                # Set to 4 to match typical Colab CPU core allocations
 
   alpha_trans: 0.50             # Mixing weight [0, 1] balancing translation vs. pose
-  alpha_label: 0.50             # Mixing weight [0, 1] balancing CTMC label vs. motion    
-  pose_loss_scale: 5.0          # TODO: test this stuff
+  alpha_label: 0.50             # Mixing weight [0, 1] balancing CTMC label vs. motion
+  pose_loss_scale: 5.0          
 
 sampling:
   num_steps: 20

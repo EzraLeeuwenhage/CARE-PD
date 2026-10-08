@@ -7,6 +7,11 @@ from pathlib import Path
 import torch
 torch.set_float32_matmul_precision('high')
 
+from thesis.src.dataloader import get_dataloader, MotionNormalizer
+
+if hasattr(torch.serialization, "add_safe_globals"):
+    torch.serialization.add_safe_globals([MotionNormalizer])
+
 import wandb
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import WandbLogger
@@ -15,14 +20,13 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 from thesis.src.callbacks import EpochAndValPrintCallback, WandBEvaluationCallback
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_joint import JointBaselineModel
-from thesis.src.dataloader import get_dataloader
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.sample import generate_trajectories
 from thesis.src.utils.pipeline_utils import (
     load_config, format_and_convert, evaluate_and_plot_distributions
 )
 
-CONFIG_PATH = "thesis/configs/baseline_3d.yaml"
+CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"
 
 
 if __name__ == "__main__":
@@ -57,16 +61,14 @@ if __name__ == "__main__":
 
     print(f"\nStarting model train-test pipeline for '{model_name}' (Joint Model: {is_joint_model})...")
 
-    if not is_joint_model:
-        model_class = ConditionalBaselineModel
-        train_loader = get_dataloader(cfg, mode='train')
-        eval_loader = get_dataloader(cfg, mode='eval')
-        test_loader = get_dataloader(cfg, mode='test')
-    else:
-        model_class = JointBaselineModel
-        train_loader = get_dataloader(cfg, mode='train')
-        eval_loader = get_dataloader(cfg, mode='eval')
-        test_loader = get_dataloader(cfg, mode='test')
+    model_class = ConditionalBaselineModel if not is_joint_model else JointBaselineModel
+
+    train_loader = get_dataloader(cfg, mode='train')
+    normalizer = train_loader.dataset.normalizer
+    eval_loader = get_dataloader(cfg, mode='eval', normalizer=normalizer)
+    test_loader = get_dataloader(cfg, mode='test', normalizer=normalizer)
+
+    cfg['normalizer'] = normalizer
 
     # Load model from checkpoint if specified, otherwise initialize a new model
     if resume_ckpt:
@@ -74,7 +76,7 @@ if __name__ == "__main__":
         if not ckpt_path.exists():
             raise FileNotFoundError(f"[Resume Error] Checkpoint file not found at: {ckpt_path.resolve()}")
         print(f"\n[RESUME] Loading model weights from: {ckpt_path}\n")
-        model = model_class.load_from_checkpoint(str(ckpt_path), cfg=cfg)
+        model = model_class.load_from_checkpoint(str(ckpt_path), cfg=cfg, weights_only=False)
     else:
         model = model_class(cfg)
     
@@ -127,7 +129,7 @@ if __name__ == "__main__":
 
         if target_ckpt and Path(target_ckpt).exists():
             print(f"Loading checkpoint from: {target_ckpt}")
-            best_model = model_class.load_from_checkpoint(str(target_ckpt), cfg=cfg).to(device)
+            best_model = model_class.load_from_checkpoint(str(target_ckpt), cfg=cfg, weights_only=False).to(device)
         else:
             best_model = model.to(device)
         

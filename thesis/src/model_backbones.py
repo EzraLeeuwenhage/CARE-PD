@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import pytorch_lightning as pl
 
-from thesis.src.generate_prior import generate_motion_prior_from_prefix
+from thesis.src.generate_prior import generate_motion_prior, generate_normalized_motion_prior
 
 
 # ====================
@@ -184,18 +184,23 @@ def add_noise(dict, std):
         'trans': dict['trans'] + torch.randn_like(dict['trans']) * std
     }
 
-def generate_x0(x1_dict, prefix_len, prior_noise_scale, generator=None, use_cumsum=False):
-    """Helper to generate prior noise efficiently bounded by the valid generative horizon."""
+def generate_x0(x1_dict, prefix_len, prior_noise_scale, generator=None, use_cumsum=True, normalize=False):
+    """Generates prior trajectory bounded by the generative horizon."""
     prefix_pose = x1_dict['pose'][:, :prefix_len]
     prefix_trans = x1_dict['trans'][:, :prefix_len]
     target_frames = x1_dict['pose'].shape[1] - prefix_len
 
-    # Generate prior from prefix
-    priors = generate_motion_prior_from_prefix(
-        prefix_pose, prefix_trans, target_frames, 
-        prior_noise_scale=prior_noise_scale, generator=generator, use_cumsum=use_cumsum
-    )
-    
+    if normalize:
+        priors = generate_normalized_motion_prior(
+            prefix_pose, prefix_trans, target_frames,
+            prior_noise_scale=prior_noise_scale, generator=generator
+        )
+    else:
+        priors = generate_motion_prior(
+            prefix_pose, prefix_trans, target_frames,
+            prior_noise_scale=prior_noise_scale, generator=generator, use_cumsum=use_cumsum
+        )
+
     x0_pose = torch.cat([prefix_pose, priors['pose']], dim=1)
     x0_trans = torch.cat([prefix_trans, priors['trans']], dim=1)
 

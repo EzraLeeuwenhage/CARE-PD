@@ -9,8 +9,10 @@ model:
   num_classes: 4
 
 data:
-  representation: "3D"          # Switch between 6D and 3D SMPL for model input (also update smpl path)
-  num_joints: 24                # for 3D, use 24, otherwise 25 joints
+  representation: "3D"              # Switch between 6D and 3D SMPL for model input (also update smpl path)
+  num_joints: 24                    # for 3D, use 24, otherwise 25 joints
+  root_representation: "velocity"   # Options: "velocity" | "absolute"
+  normalize: true                   # Enables global Z-score scaling
   smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
   patient_prefix: "all"
   severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
