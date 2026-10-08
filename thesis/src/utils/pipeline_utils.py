@@ -18,8 +18,8 @@ from thesis.src.utils.geometry_utils import batched_forward_to_h36m
 
 from thesis.src.utils.rendering.render_h36m_gif import render_three_way_gif
 from thesis.src.utils.visualize_metrics.visualize_h36m_metric_dist import (
-    plot_dataset_summary_stats, plot_pd_feature_violins, plot_pd_feature_comparison_plots,
-    prepare_dataframe, prepare_combined_dataframe
+    plot_pd_feature_comparison_plots,
+    prepare_combined_dataframe
 )
 from thesis.src.utils.visualize_metrics.visualize_smpl_metric_dist import (
     plot_smpl_mpjae, 
@@ -101,6 +101,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
 
         if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
             gt_full_trans = torch.cumsum(gt_full_trans, dim=0)
+            gt_full_trans = gt_full_trans + anchor_data["batch"]['root_pos_0'][0]
 
         gen_full_pose = gen_full_pose[0, :l]
         gen_full_trans = gen_full_trans[0, :l]
@@ -405,12 +406,7 @@ def evaluate_standard_track(standard_data, vis_out_dir, step_name="Validation"):
 
     smpl_dist_df = comparator._format_results_to_dataframe(comparator.compare(gt_comp, gen_comp))
 
-    # plot_dataset_summary_stats(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
-    # plot_pd_feature_violins(prepare_dataframe(gt_h36m_data), vis_out_dir, prefix="gt_", dataset_label="Ground Truth Baseline")
-    # plot_dataset_summary_stats(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
-    # plot_pd_feature_violins(prepare_dataframe(gen_h36m_data), vis_out_dir, prefix="gen_", dataset_label=step_name)
     plot_pd_feature_comparison_plots(prepare_combined_dataframe(gt_h36m_data, gen_h36m_data), h36m_dist_df, vis_out_dir)
-
     plot_clinical_metric_distributions(smpl_cache_data, vis_out_dir, distances_df=smpl_dist_df)
 
     metrics_dict = {

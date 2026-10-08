@@ -28,14 +28,16 @@ SMPL_CATEGORIES = [
 CLINICAL_METRICS_SPECS = [
     {
         "name": "Ankle Bradykinesia",
+        "title": "Min(L, R) Ankle Bradykinesia",
         "gt_key": "GT_Ankle_Bradykinesia",
         "gen_key": "Gen_Ankle_Bradykinesia",
-        "filename": "smpl_bradykinesia_worse_ankle_comparison.png",
+        "filename": "smpl_bradykinesia_min_ankle_comparison.png",
         "ylabel": "Physical Amplitude AUC (deg/s·Hz)",
         "clinical_note": "Lower = More Severe"
     },
     {
         "name": "Spine Rigidity",
+        "title": "Mean Spine Rigidity",
         "gt_key": "GT_Spine_Rigidity",
         "gen_key": "Gen_Spine_Rigidity",
         "filename": "smpl_spine_rigidity_comparison.png",
@@ -44,6 +46,7 @@ CLINICAL_METRICS_SPECS = [
     },
     {
         "name": "Ankle SI",
+        "title": "Ankle Symmetry Index (SI)",
         "gt_key": "GT_Ankle_SI",
         "gen_key": "Gen_Ankle_SI",
         "filename": "smpl_asymmetry_ankle_si_comparison.png",
@@ -52,6 +55,7 @@ CLINICAL_METRICS_SPECS = [
     },
     {
         "name": "Wrist Smoothness AUC",
+        "title": "Max(L, R) Wrist Jitter Energy",
         "gt_key": "GT_Wrist_Smoothness_AUC",
         "gen_key": "Gen_Wrist_Smoothness_AUC",
         "filename": "smpl_smoothness_wrist_auc_comparison.png",
@@ -60,6 +64,7 @@ CLINICAL_METRICS_SPECS = [
     },
     {
         "name": "Hand Smoothness AUC",
+        "title": "Max(L, R) Hand Jitter Energy",
         "gt_key": "GT_Hand_Smoothness_AUC",
         "gen_key": "Gen_Hand_Smoothness_AUC",
         "filename": "smpl_smoothness_hand_auc_comparison.png",
@@ -177,7 +182,7 @@ def plot_smpl_mpjae(data, output_dir):
 
 # BRADYKINESIA AND SMOOTHNESS VISUALIZATIONS
 def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show_outliers=False):
-    """Plots standalone Ground Truth vs. Generated distribution figures for each clinical metric."""
+    """Plots standalone distribution figures for each SMPL clinical metric."""
     if isinstance(data, (str, Path)):
         with open(data, 'r') as f:
             data = json.load(f)
@@ -191,12 +196,6 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    def get_color(score):
-        if score < 0.10: return '#85e085' # Green
-        if score < 0.20: return '#ffe680' # Yellow
-        if score < 0.40: return '#ffb366' # Orange
-        return '#ff6666' # Red
-
     palette = {"Ground Truth": "cornflowerblue", "Generated": "salmon"}
 
     for spec in CLINICAL_METRICS_SPECS:
@@ -205,38 +204,54 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
         gen_key = spec["gen_key"]
 
         records = []
+        raw_classes = []
+        class_label_map = {}
+
         for sev_key, metrics_dict in raw_dist.items():
-            cls_name = "Overall" if sev_key.lower() == "overall" else (f"Class {sev_key}" if not str(sev_key).startswith("Class ") else str(sev_key))
-            for val in metrics_dict.get(gt_key, []):
-                records.append({"Severity Class": cls_name, "Source": "Ground Truth", "Value": val})
-            for val in metrics_dict.get(gen_key, []):
-                records.append({"Severity Class": cls_name, "Source": "Generated", "Value": val})
+            cls_name = "Overall" if sev_key.lower() == "overall" else (
+                f"Class {sev_key}" if not str(sev_key).startswith("Class ") else str(sev_key)
+            )
+            raw_classes.append(cls_name)
+
+            gt_vals = metrics_dict.get(gt_key, [])
+            gen_vals = metrics_dict.get(gen_key, [])
+            n_gt = len(gt_vals)
+            n_gen = len(gen_vals)
+            label = f"{cls_name}\n({n_gt} / {n_gen})"
+            class_label_map[cls_name] = label
+
+            for val in gt_vals:
+                records.append({"Severity Class": cls_name, "Class_Label": label, "Source": "Ground Truth", "Value": val})
+            for val in gen_vals:
+                records.append({"Severity Class": cls_name, "Class_Label": label, "Source": "Generated", "Value": val})
 
         if not records:
             continue
 
         df_metric = pd.DataFrame(records)
-        cls_order = ["Overall"] + sorted([c for c in df_metric["Severity Class"].unique() if c != "Overall"])
+        cls_order = ["Overall"] + sorted([c for c in set(raw_classes) if c != "Overall"])
+        ordered_labels = [class_label_map[c] for c in cls_order if c in class_label_map]
 
         fig, ax = plt.subplots(figsize=(8.5, 6))
 
         sns.boxplot(
-            data=df_metric, x="Severity Class", y="Value", hue="Source",
-            order=cls_order, palette=palette, showfliers=show_outliers,
+            data=df_metric, x="Class_Label", y="Value", hue="Source",
+            order=ordered_labels, palette=palette, showfliers=show_outliers,
             width=0.5, ax=ax
         )
 
+        # Removed (Ground Truth vs. Generated) and applied aggregation title
         ax.set_title(
-            f"{metric_name} (Ground Truth vs. Generated)\n[{spec['clinical_note']}]", 
+            f"{spec['title']}\n[{spec['clinical_note']}]", 
             fontsize=13, 
             fontweight='bold', 
             pad=25
         )
         ax.set_ylabel(spec["ylabel"], fontsize=11)
-        ax.set_xlabel("Clinical Severity Class", fontsize=11)
+        ax.set_xlabel("Severity Class\n(Sample sizes: GT / Generated)", fontsize=11)
         ax.grid(axis='y', linestyle='--', alpha=0.5)
 
-        # Plot distance badges if available
+        # Distance badges with neutral background
         if distances_df is not None:
             y_min_auto, y_max_auto = ax.get_ylim()
             y_range = max(y_max_auto - y_min_auto, 1e-5)
@@ -244,17 +259,25 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
 
             x_ticks = [l.get_text() for l in ax.get_xticklabels()]
             for x_idx, label_text in enumerate(x_ticks):
-                match = distances_df[(distances_df['Severity'] == label_text) & (distances_df['Metric'] == metric_name)]
+                sev_name = label_text.split('\n')[0]
+                match = distances_df[(distances_df['Severity'].astype(str) == sev_name) & 
+                                     (distances_df['Metric'] == metric_name)]
                 if not match.empty:
                     ks = match.iloc[0]['KS_Stat']
                     w = match.iloc[0]['Wasserstein']
                     ax.text(
                         x_idx, y_max_auto + (y_range * 0.10), f"K: {ks:.2f}\nW: {w:.2f}",
                         ha='center', va='bottom', fontsize=10, fontweight='bold',
-                        bbox=dict(facecolor=get_color(ks), edgecolor='black', boxstyle='round,pad=0.3', alpha=0.9)
+                        bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.3', alpha=0.9)
                     )
 
-        ax.legend(title="Data Source", loc="upper right")
+        # Legend moved outside the plot frame
+        ax.legend(
+            title="Data Source", 
+            bbox_to_anchor=(1.02, 1.0), 
+            loc='upper left', 
+            borderaxespad=0
+        )
         plt.tight_layout()
         save_path = out_dir / spec["filename"]
         plt.savefig(save_path, dpi=300, bbox_inches='tight')

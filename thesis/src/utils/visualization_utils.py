@@ -153,11 +153,7 @@ def plot_sequence_length_distributions(
     print(f"Saved 2x2 per-class breakdown plot to: {fig2_path}")
 
 def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, output_dir, show_outliers=False):
-    """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics (GT vs. Gen).
-    
-    If Generated data has 0 sequences, Ground Truth boxes are rendered with empty
-    adjacent slots reserved for synthetic data.
-    """
+    """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics."""
     df = pd.DataFrame(stationary_records)
     if df.empty:
         print("[Stationary Plot] No stationary records available to plot.")
@@ -167,43 +163,37 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    def get_color(score):
-        if score < 0.10: return '#85e085'  # Green
-        if score < 0.20: return '#ffe680'  # Yellow
-        if score < 0.40: return '#ffb366'  # Orange
-        return '#ff6666'                  # Red
-
     palette = {"Ground Truth": "cornflowerblue", "Generated": "salmon"}
-    cls_order = ["Overall"] + sorted([c for c in df["Severity Class"].unique() if c != "Overall"])
+    raw_classes = ["Overall"] + sorted([c for c in df["Severity Class"].unique() if c != "Overall"])
 
     metrics_config = [
         {
             "key": "mean_global_walking_speed",
             "name": "Global Walking Speed",
-            "title": "Global Walking Speed (H36M)",
+            "title": "Mean Global Walking Speed (H36M)",
             "ylabel": "Speed (m/s)",
-            "clinical_note": "Lower = Slower Progression"
+            "clinical_note": None  # Subtitle removed
         },
         {
             "key": "mean_cadence",
             "name": "Mean Cadence",
             "title": "Mean Cadence (H36M)",
             "ylabel": "Cadence (steps/min)",
-            "clinical_note": "Stepping Rhythm / Shuffling"
+            "clinical_note": None  # "Stepping Rhythm / Shuffling" removed
         },
         {
             "key": "ankle_bradykinesia",
             "name": "Ankle Bradykinesia",
-            "title": "Worse Ankle Bradykinesia (SMPL)",
+            "title": "Min Ankle Bradykinesia (SMPL)",
             "ylabel": "Physical Amplitude AUC (deg/s·Hz)",
-            "clinical_note": "Lower = Reduced Drive"
+            "clinical_note": "Lower = More Severe"
         },
         {
             "key": "wrist_smoothness_auc",
             "name": "Wrist Smoothness AUC",
-            "title": "Worse Wrist Jitter Energy (SMPL)",
+            "title": "Max Wrist Jitter Energy (SMPL)",
             "ylabel": "Relative Jitter Energy (%)",
-            "clinical_note": "Higher = Pathological Tremor"
+            "clinical_note": "Higher = More Severe"
         }
     ]
 
@@ -212,15 +202,24 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
 
     for idx, cfg in enumerate(metrics_config):
         ax = axes_flat[idx]
-        sub_df = df[df["Metric"] == cfg["key"]]
+        sub_df = df[df["Metric"] == cfg["key"]].copy()
 
-        # hue_order ensures Ground Truth sits on the left even if Generated has 0 samples
+        # Build sample size annotations per severity class
+        class_label_map = {}
+        for c in raw_classes:
+            n_gt = len(sub_df[(sub_df["Severity Class"] == c) & (sub_df["Source"] == "Ground Truth")])
+            n_gen = len(sub_df[(sub_df["Severity Class"] == c) & (sub_df["Source"] == "Generated")])
+            class_label_map[c] = f"{c}\n({n_gt} / {n_gen})"
+
+        sub_df["Class_Label"] = sub_df["Severity Class"].map(class_label_map)
+        ordered_labels = [class_label_map[c] for c in raw_classes if c in class_label_map]
+
         sns.boxplot(
             data=sub_df, 
-            x="Severity Class", 
+            x="Class_Label", 
             y="Value", 
             hue="Source",
-            order=cls_order, 
+            order=ordered_labels, 
             hue_order=["Ground Truth", "Generated"],
             palette=palette, 
             showfliers=show_outliers,
@@ -228,12 +227,17 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
             ax=ax
         )
 
-        ax.set_title(f"{cfg['title']}\n[{cfg['clinical_note']}]", fontsize=12, fontweight='bold', pad=25)
+        # Title and interpretation subtitle
+        if cfg.get("clinical_note"):
+            ax.set_title(f"{cfg['title']}\n[{cfg['clinical_note']}]", fontsize=12, fontweight='bold', pad=25)
+        else:
+            ax.set_title(f"{cfg['title']}", fontsize=12, fontweight='bold', pad=25)
+
         ax.set_ylabel(cfg["ylabel"], fontsize=11)
-        ax.set_xlabel("Clinical Severity Class", fontsize=11)
+        ax.set_xlabel("Severity Class\n(Sample sizes: GT / Generated)", fontsize=11)
         ax.grid(axis='y', linestyle='--', alpha=0.5)
 
-        # Plot distance badges only when distances_df is available
+        # Plot distance badges with neutral color fill
         if distances_df is not None and not distances_df.empty and not sub_df[sub_df["Source"] == "Generated"].empty:
             y_min_auto, y_max_auto = ax.get_ylim()
             y_range = max(y_max_auto - y_min_auto, 1e-5)
@@ -241,21 +245,34 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
 
             x_ticks = [l.get_text() for l in ax.get_xticklabels()]
             for x_idx, label_text in enumerate(x_ticks):
-                match = distances_df[(distances_df['Severity'] == label_text) & (distances_df['Metric'] == cfg["name"])]
+                sev_name = label_text.split('\n')[0]
+                match = distances_df[(distances_df['Severity'].astype(str) == sev_name) & 
+                                     (distances_df['Metric'] == cfg["name"])]
                 if not match.empty:
                     ks = match.iloc[0]['KS_Stat']
                     w = match.iloc[0]['Wasserstein']
                     ax.text(
                         x_idx, y_max_auto + (y_range * 0.10), f"K: {ks:.2f}\nW: {w:.2f}",
                         ha='center', va='bottom', fontsize=9.5, fontweight='bold',
-                        bbox=dict(facecolor=get_color(ks), edgecolor='black', boxstyle='round,pad=0.25', alpha=0.9)
+                        bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.25', alpha=0.9)
                     )
 
-        ax.legend(title="Data Source", loc="upper right")
+        # Remove per-subplot legend
+        if ax.get_legend() is not None:
+            ax.get_legend().remove()
+
+    # Shared figure legend outside the grid
+    handles, labels = axes_flat[0].get_legend_handles_labels()
+    fig.legend(
+        handles, labels, 
+        title="Data Source", 
+        bbox_to_anchor=(1.01, 0.5), 
+        loc="center left", 
+        borderaxespad=0
+    )
 
     fig.suptitle(
-        "Stationary Gait Pathology Profile (Displacement < 0.5m)\n"
-        "[Ground Truth vs. Generated Kinematic Comparison]",
+        "Stationary Gait Pathology Profile (Displacement < 0.5m)",
         fontsize=15, fontweight='bold', y=0.98
     )
     plt.tight_layout()

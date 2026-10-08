@@ -79,6 +79,8 @@ if __name__ == "__main__":
         model = model_class.load_from_checkpoint(str(ckpt_path), cfg=cfg, weights_only=False)
     else:
         model = model_class(cfg)
+
+    model = torch.compile(model)
     
     log_interval = cfg['training'].get('log_interval', 5)
     val_interval = cfg['training'].get('val_interval', 10)

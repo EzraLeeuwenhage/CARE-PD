@@ -46,6 +46,7 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
 
         if getattr(model, 'root_representation', 'absolute') == 'velocity':
             batch_gt_trans = torch.cumsum(batch_gt_trans, dim=1)
+            batch_gt_trans = batch_gt_trans + batch['root_pos_0'].unsqueeze(1)
         
         # Store unpadded ground truth sequences
         for b_idx in range(batch_size):

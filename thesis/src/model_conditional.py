@@ -325,6 +325,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         # Integrate velocities into global positions if using velocity representation
         if self.root_representation == 'velocity':
             gen_trans = torch.cumsum(gen_trans, dim=1)
+            gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
 
         return gen_pose[:, :max_seq_length], gen_trans[:, :max_seq_length]
 
@@ -358,6 +359,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         # Integrate velocities into global positions if using velocity representation
         if self.root_representation == 'velocity':
             gen_trans = torch.cumsum(gen_trans, dim=1)
+            gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
 
         return gen_pose, gen_trans
 
@@ -439,6 +441,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         # Integrate velocities into global positions if using velocity representation
         if self.root_representation == 'velocity':
             gt_trans = torch.cumsum(gt_trans, dim=1)
+            gt_trans = gt_trans + batch['root_pos_0'].unsqueeze(1)
 
         gt_pose_list, gen_pose_list, gt_trans_list, gen_trans_list = [], [], [], []
         for i in range(batch_size):

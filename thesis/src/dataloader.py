@@ -270,6 +270,7 @@ class SMPLDataset(Dataset):
         return {
             "pose": torch.tensor(pose_window, dtype=torch.float32),
             "trans": torch.tensor(trans_window, dtype=torch.float32),
+            "root_pos_0": torch.tensor(self.trans_data[key][start_idx], dtype=torch.float32),
             "pad_mask": torch.tensor(pad_mask, dtype=torch.bool),
             "cond_mask": torch.tensor(cond_mask, dtype=torch.bool),
             "seq_len": torch.tensor(self.window_size, dtype=torch.long),
@@ -493,6 +494,7 @@ class FullSequenceSMPLDataset(Dataset):
         return {
             "pose": torch.tensor(pose_pad, dtype=torch.float32),
             "trans": torch.tensor(trans_pad, dtype=torch.float32),
+            "root_pos_0": torch.tensor(self.trans_data[key][start_idx], dtype=torch.float32),
             "pad_mask": torch.tensor(pad_mask, dtype=torch.bool),
             "cond_mask": torch.tensor(cond_mask, dtype=torch.bool),
             "seq_len": torch.tensor(T, dtype=torch.long),
@@ -631,7 +633,7 @@ def get_dataloader(cfg, mode='train', normalizer=None):
         batch_size=cfg['training']['batch_size'],
         shuffle=cfg['training']['shuffle'] if is_train and not is_overfit else False,
         num_workers=cfg['training'].get('num_workers', 4),
-        pin_memory=True,
+        pin_memory=torch.cuda.is_available(),
         persistent_workers=(cfg['training'].get('num_workers', 4) > 0),
         drop_last=is_train and not is_overfit,
     )

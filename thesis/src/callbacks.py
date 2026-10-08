@@ -1,5 +1,3 @@
-from unittest import case
-
 import numpy as np
 from pathlib import Path
 from collections import defaultdict
@@ -89,6 +87,7 @@ class WandBEvaluationCallback(Callback):
         else:
             print("\n[W&B Callback] Sampling 5 Stratified Anchor Sequences (4 Mobile, 1 Stationary)...")
 
+        candidates_by_class = defaultdict(list)
         mobile_candidates = defaultdict(list)
         stationary_candidates = []
         all_candidates = []
@@ -96,7 +95,7 @@ class WandBEvaluationCallback(Callback):
         for batch in val_loader:
             batch_size = batch['severity'].shape[0]
             for batch_idx in range(batch_size):
-                sev_val = batch['severity'][batch_idx].item()
+                sev_val = int(batch['severity'][batch_idx].item())
                
                 single_sequence = {
                     k: (v[batch_idx:batch_idx+1].cpu() if torch.is_tensor(v) 
@@ -112,14 +111,16 @@ class WandBEvaluationCallback(Callback):
                 else:
                     phys_trans = raw_trans_seq
 
+                # Compute true net physical displacement
                 if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
-                    phys_pos = torch.cumsum(phys_trans, dim=0)
-                    displacement = float(torch.norm(phys_pos[-1] - phys_pos[0]).item())
+                    displacement = torch.sum(phys_trans, dim=0)
                 else:
-                    displacement = float(torch.norm(phys_trans[-1] - phys_trans[0]).item())
+                    displacement = phys_trans[-1] - phys_trans[0]
+                displacement = float(torch.norm(displacement).item())
 
                 single_sequence['displacement'] = displacement
                 all_candidates.append(single_sequence)
+                candidates_by_class[sev_val].append(single_sequence)
 
                 if displacement >= self.min_z:
                     mobile_candidates[sev_val].append(single_sequence)
@@ -127,31 +128,77 @@ class WandBEvaluationCallback(Callback):
                     stationary_candidates.append(single_sequence)
                 
         targets = {}
+        used_keys = set()
+
+        def get_seq_key(seq_dict):
+            k = seq_dict.get('key', seq_dict.get('seq_key', None))
+            if isinstance(k, list):
+                return k[0]
+            return str(k)
 
         if is_overfit:
             # Overfit mode: lock anchor to available sequence of target class
-            if mobile_candidates[target_overfit_sev]:
-                targets[target_overfit_sev] = random.choice(mobile_candidates[target_overfit_sev])
-            elif all_candidates:
-                targets[target_overfit_sev] = random.choice(all_candidates)
-            else:
-                print(f"  [Warning] No sequence found in val_loader for overfit class {target_overfit_sev}.")
-        else:
-            # Standard mode: sample classes 0-3 with safe fallback cascade
-            for c in [0, 1, 2, 3]:
-                if mobile_candidates[c]:
-                    targets[c] = random.choice(mobile_candidates[c])
-                elif stationary_candidates:
-                    print(f"  [Warning] No mobile sequence with disp >= {self.min_z}m found for Class {c}; falling back to stationary.")
-                    targets[c] = random.choice(stationary_candidates)
-                elif all_candidates:
-                    print(f"  [Warning] No candidate found for Class {c}; falling back to available sequence.")
-                    targets[c] = random.choice(all_candidates)
+            avail_mobile = [s for s in mobile_candidates[target_overfit_sev] if get_seq_key(s) not in used_keys]
+            avail_class = [s for s in candidates_by_class[target_overfit_sev] if get_seq_key(s) not in used_keys]
 
-            if stationary_candidates:
-                targets["stationary"] = random.choice(stationary_candidates)
+            if avail_mobile:
+                chosen = random.choice(avail_mobile)
+            elif avail_class:
+                chosen = random.choice(avail_class)
+            elif all_candidates:
+                chosen = random.choice(all_candidates)
             else:
-                print("  [Warning] No stationary sequence found in val_loader.")
+                chosen = None
+                print(f"  [Warning] No sequence found in val_loader for overfit class {target_overfit_sev}.")
+
+            if chosen is not None:
+                targets[target_overfit_sev] = chosen
+                used_keys.add(get_seq_key(chosen))
+        else:
+            # Standard mode: sample classes 0-3 with class-preserving fallback
+            for c in [0, 1, 2, 3]:
+                avail_mobile = [s for s in mobile_candidates[c] if get_seq_key(s) not in used_keys]
+                avail_class = [s for s in candidates_by_class[c] if get_seq_key(s) not in used_keys]
+
+                if avail_mobile:
+                    chosen = random.choice(avail_mobile)
+                elif avail_class:
+                    print(f"  [Warning] No mobile sequence with disp >= {self.min_z}m for Class {c}; using low-disp sample from Class {c}.")
+                    chosen = random.choice(avail_class)
+                else:
+                    # Fallback to any remaining unused sequence
+                    avail_any = [s for s in all_candidates if get_seq_key(s) not in used_keys]
+                    if avail_any:
+                        print(f"  [Warning] No sequence found for Class {c}; falling back to available unused sequence.")
+                        chosen = random.choice(avail_any)
+                    else:
+                        print(f"  [Warning] Exhausted sequences; reusing candidate for Class {c}.")
+                        chosen = random.choice(all_candidates) if all_candidates else None
+
+                if chosen is not None:
+                    targets[c] = chosen
+                    used_keys.add(get_seq_key(chosen))
+
+            # Sample stationary anchor guaranteeing key exclusion
+            available_stationary_sequences = [s for s in stationary_candidates if get_seq_key(s) not in used_keys]
+            if available_stationary_sequences:
+                chosen_stationary = random.choice(available_stationary_sequences)
+            else:
+                # If all strictly stationary sequences are already used, pick the candidate with the lowest displacement
+                avail_remaining = [s for s in all_candidates if get_seq_key(s) not in used_keys]
+                if avail_remaining:
+                    chosen_stationary = min(avail_remaining, key=lambda s: s.get('displacement', float('inf')))
+                    print(f"  [Notice] All strictly stationary sequences were assigned; selecting lowest-displacement unused candidate ({chosen_stationary['displacement']:.2f}m) for Stationary.")
+                elif stationary_candidates:
+                    print("  [Warning] Dataset exhausted; reusing stationary sequence.")
+                    chosen_stationary = random.choice(stationary_candidates)
+                else:
+                    chosen_stationary = None
+                    print("  [Warning] No stationary sequence found in val_loader.")
+
+            if chosen_stationary is not None:
+                targets["stationary"] = chosen_stationary
+                used_keys.add(get_seq_key(chosen_stationary))
 
         for sev_key, cand in targets.items():
             disp_val = cand.get('displacement', 0.0)
