@@ -39,37 +39,35 @@ def get_smoothed_planar_velocity(trans: np.ndarray, window_size: int = 30, fps: 
 
 def classify_sequence(v_smooth: np.ndarray, v_stat: float = 0.131, v_mob: float = 0.310) -> str:
     T = len(v_smooth)
-    
-    # Handle extremely short sequences
     if T < 30:
         if np.mean(v_smooth) >= v_mob: return "Steady_Mobile"
         if np.mean(v_smooth) < v_stat: return "Strictly_Stationary"
         return "Sustained_Shuffling"
 
+    q = max(int(T * 0.25), 10)
+    start_v = np.mean(v_smooth[:q])
+    end_v = np.mean(v_smooth[-q:])
+    
+    # Edge-driven transition checks take precedence over steady filters
+    if start_v < v_mob and end_v >= v_mob and np.mean(v_smooth[:q] < v_stat) >= 0.40:
+        return "Gait_Initiation"
+    if start_v >= v_mob and end_v < v_mob and np.mean(v_smooth[-q:] < v_stat) >= 0.40:
+        return "Gait_Termination"
+
     frac_stat = np.mean(v_smooth < v_stat)
     frac_mob = np.mean(v_smooth >= v_mob)
     frac_shuff = np.mean((v_smooth >= v_stat) & (v_smooth < v_mob))
 
-    # Broad Boundary Filters (Steady States)
-    if frac_mob >= 0.80:
-        return "Steady_Mobile"
-    if frac_stat >= 0.80:
-        return "Strictly_Stationary"
-    if frac_shuff >= 0.60 or (frac_mob < 0.20 and frac_stat < 0.20):
+    # Check for substantial shuffling or mid-sequence freezing
+    if frac_shuff >= 0.10:
         return "Sustained_Shuffling"
 
-    # Transition Window Analyses (first and last quarters)
-    q = max(int(T * 0.25), 10)
-    start_mob = np.mean(v_smooth[:q] >= v_mob) >= 0.50
-    end_mob = np.mean(v_smooth[-q:] >= v_mob) >= 0.50
+    # Steady states
+    if frac_stat >= 0.80:
+        return "Strictly_Stationary"
+    if frac_mob >= 0.80:
+        return "Steady_Mobile"
 
-    if not start_mob and end_mob:
-        return "Gait_Initiation"
-    if start_mob and not end_mob:
-        return "Gait_Termination"
-
-    # Complex / Oscillating Sequences
-    # Captures Freezing of Gait (Mobile -> Shuffling -> Mobile) and erratic stop-and-go walks
     return "Mixed_Oscillation"
 
 
