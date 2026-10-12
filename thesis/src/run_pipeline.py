@@ -33,9 +33,14 @@ if __name__ == "__main__":
     cfg = load_config(CONFIG_PATH)
 
     model_name = cfg['model'].get('name', 'GenerativeModel')
+    wandb_group = cfg['training'].get('wandb_group', model_name)
+
     is_joint_model = cfg['model'].get('is_joint_model', False)
     min_z_travel = cfg['windowing'].get('min_z_travel', 0.5)
     overfit_severity_class = cfg['training'].get('overfit_severity_class', -1)
+    epochs = cfg['training']['epochs']
+    num_workers = cfg['training'].get('num_workers', 4)
+    gradient_clip_val = cfg['training'].get('gradient_clip_val', 1.0)
 
     out_dir_path = Path(cfg['paths']['output_dir'])
     out_dir_path.mkdir(parents=True, exist_ok=True)
@@ -52,6 +57,7 @@ if __name__ == "__main__":
     run = wandb.init(
         project="thesis",
         name=model_name,
+        group=wandb_group,
         dir=str(local_wandb_dir),
         config=cfg,
         id=wandb_run_id if is_resuming else None,
@@ -80,7 +86,7 @@ if __name__ == "__main__":
     else:
         model = model_class(cfg)
 
-    model = torch.compile(model)
+    # model = torch.compile(model)
     
     log_interval = cfg['training'].get('log_interval', 5)
     val_interval = cfg['training'].get('val_interval', 10)
@@ -93,6 +99,7 @@ if __name__ == "__main__":
         monitor="val/mpjae_deg", 
         mode="min", 
         save_top_k=1,
+        save_last=True,
         dirpath=str(out_dir_path / "checkpoints"),
         filename="best-{epoch:02d}-{val_mpjae_deg:.2f}",
         auto_insert_metric_name=False
@@ -102,9 +109,9 @@ if __name__ == "__main__":
         logger=wandb_logger,
         callbacks=[print_callback, checkpoint_callback, wandb_eval_callback],
         enable_progress_bar=False,
-        max_epochs=cfg['training']['epochs'],
-        precision="bf16-mixed",  # Solves attention overflows instantly
-        gradient_clip_val=1.0,   # Solves gradient shocks
+        max_epochs=epochs,
+        precision="bf16-mixed",                 # Solves attention overflows
+        gradient_clip_val=gradient_clip_val,    # Solves gradient shocks
         accelerator="auto",
         devices=1,
         check_val_every_n_epoch=val_interval,
@@ -121,6 +128,10 @@ if __name__ == "__main__":
     print("\n--- PHASE 1: TRAINING ---")
     fit_ckpt_path = str(resume_ckpt) if (resume_ckpt and resume_trainer_state) else None
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=eval_loader, ckpt_path=fit_ckpt_path)
+
+    final_ckpt_path = out_dir_path / "checkpoints" / f"final_completed_epoch_{epochs}.ckpt"
+    trainer.save_checkpoint(str(final_ckpt_path))
+    print(f"[Checkpoint] Successfully saved final epoch checkpoint to: {final_ckpt_path}")
 
     print("\n--- PHASE 2: DATASET GENERATION ---")
     best_model_path = checkpoint_callback.best_model_path
@@ -152,10 +163,11 @@ if __name__ == "__main__":
             synthetic_data_converted, 
             min_z_travel=min_z_travel, 
             is_joint_model=is_joint_model, 
-            step_name="Final Test"
+            step_name="Final Test",
+            num_workers=num_workers,
         )
 
-        smpl_evaluator = SMPLEvaluator(fps=30)
+        smpl_evaluator = SMPLEvaluator(fps=30, num_workers=num_workers)
         prefix_len = cfg['windowing']['prefix_length']
 
         # Slice to generated target frames and concatenate across the timeline

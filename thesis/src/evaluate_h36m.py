@@ -1,3 +1,5 @@
+import os
+
 import torch
 import numpy as np
 from scipy.signal import find_peaks
@@ -7,9 +9,10 @@ from pathlib import Path
 
 
 class H36MEvaluator:
-    def __init__(self, fps=30, min_z_travel=0.0):
+    def __init__(self, fps=30, min_z_travel=0.0, num_workers=4):
         self.fps = fps
         self.min_z_travel = min_z_travel
+        self.num_workers = num_workers
         # Human3.6M standard joint indices
         self.PELVIS = 0
         self.R_ANKLE = 3
@@ -342,7 +345,8 @@ class H36MEvaluator:
                 tasks.append((severity, clip_id, seq))
                 
         print(f"  [H36MEvaluator] Processing {len(tasks)} sequences in parallel...")
-        results = Parallel(n_jobs=-1)(
+        n_workers = min(self.num_workers if self.num_workers > 0 else 1, os.cpu_count() or 1)
+        results = Parallel(n_jobs=n_workers, backend="loky")(
             delayed(self._extract_sequence_metrics)(seq, clip_id) for _, clip_id, seq in tasks
         )
 

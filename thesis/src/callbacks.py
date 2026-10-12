@@ -45,7 +45,9 @@ class EpochAndValPrintCallback(Callback):
         if epoch % self.val_interval == 0:
             mpjae = trainer.callback_metrics.get("val/mpjae_deg")
             mpjae_val = f"{mpjae.item():.2f}" if mpjae is not None else "N/A"
-            print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg")
+            trans_mse = trainer.callback_metrics.get("val/trans_mse")
+            trans_mse_val = f"{trans_mse.item():.4f}" if trans_mse is not None else "N/A"
+            print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val}")
 
 
 class WandBEvaluationCallback(Callback):
@@ -58,6 +60,7 @@ class WandBEvaluationCallback(Callback):
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
         self.anchors = {}
         self.min_z = cfg['windowing'].get('min_z_travel', 0.5)
+        self.num_workers = cfg['training'].get('num_workers', 4)
         
         self.val_epochs = []
         self.floating_gen_hist = []
@@ -71,7 +74,7 @@ class WandBEvaluationCallback(Callback):
         
         self.smpl_model = SMPL(model_path='thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl', num_betas=10).eval()
         self.h36m_regressor = torch.tensor(np.load('thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'), dtype=torch.float32)
-        self.smpl_evaluator = SMPLEvaluator(fps=30)
+        self.smpl_evaluator = SMPLEvaluator(fps=30, num_workers=self.num_workers)
 
     def _sample_anchors(self, trainer, pl_module):
         """Samples and caches stratified anchors (single anchor in overfit mode, up to 5 in standard mode)."""
@@ -340,7 +343,7 @@ class WandBEvaluationCallback(Callback):
             memory_data["out_dir"] = self.cache_dir
             
             dist_metrics, vis_dir = evaluate_and_plot_distributions(
-                memory_data, self.min_z, self.is_joint_model, step_name=f"Epoch {display_epoch}"
+                memory_data, self.min_z, self.is_joint_model, step_name=f"Epoch {display_epoch}", num_workers=self.num_workers
             )
             print(f"  [Time] Metric Extraction & Plots: {time.time() - metric_start:.2f}s")
 

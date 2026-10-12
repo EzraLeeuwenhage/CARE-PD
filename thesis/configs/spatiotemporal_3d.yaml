@@ -1,5 +1,5 @@
 model:
-  name: "AR-SpatioTemporal-3D-(normalized+velocity)"
+  name: "AR-SpatioTemporal-3D-(normalized+velocity)-v2"
   generation_mode: "ar_rollout"       # Switch between "ar_rollout" and "one_shot"
   backbone_type: "spatiotemporal"     # Switch between "mlp" and "spatiotemporal"
   is_joint_model: false
@@ -33,13 +33,14 @@ training:
   overfit_severity_class: -1    # Set to '-1' for standard training runs, or [0-3] to overfit
   overfit_seed: 42
 
-  # Process 100% of the dataset
-  limit_train_batches: null
-  limit_val_batches: null
+  limit_train_batches: null     # Set to a float [0, 1] to limit the fraction of training batches per epoch
+  limit_val_batches: null       # Set to a float [0, 1] to limit the fraction of validation batches per epoch
 
+  # path: thesis/data/processed/<model_name>/checkpoints/<ckpt_file>.ckpt
   resume_checkpoint: null
   resume_trainer_state: false   # false: warm-start weights for N new epochs; true: restore optimizer & epoch count
   resume_wandb_id: null         # run id for wandb to resume logging to the same run (or null to start a new run)
+  wandb_group: null             # set to older run name to group runs in same wandb project (or null to start new group)
 
   prefix_noise_std: 0.05        # Used for AR exposure bias mitigation
   path_smoothing_noise: 0.0     
@@ -47,7 +48,7 @@ training:
   prior_noise_scale: 1.0        # Used for informed prior generation
   use_cumsum_prior: true        # Set to true to have prefix accumulate noise over time
 
-  epochs: 4000
+  epochs: 500
   learning_rate: 0.0003
   warmup_epochs: 30
   eta_min: 0.00003
@@ -58,15 +59,17 @@ training:
   test_split: 0.2
 
   log_interval: 10
-  val_interval: 25
-  wandb_val_interval: 500       # Frequent enough for continuous anchor tracking without excessive overhead
+  val_interval: 10
+  wandb_val_interval: 250       
   eval_batches: -1              # -1 validates the entire validation split
   eval_batch_size: 32
-  num_workers: 4                # Set to 4 to match typical Colab CPU core allocations
+  num_workers: 5
 
+  track_branch_grads: false     # Set to true only during diagnostic runs to avoid 2 overhead
+  gradient_clip_val: 3.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
   alpha_trans: 0.50             # Mixing weight [0, 1] balancing translation vs. pose
   alpha_label: 0.50             # Mixing weight [0, 1] balancing CTMC label vs. motion
-  pose_loss_scale: 5.0          
+  pose_loss_scale: 1.0          
 
 sampling:
   num_steps: 20

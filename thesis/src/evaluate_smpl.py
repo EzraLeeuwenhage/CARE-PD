@@ -1,4 +1,5 @@
 import json
+import os
 import torch
 import numpy as np
 from collections import defaultdict
@@ -8,10 +9,11 @@ from thesis.src.utils.geometry_utils import pose_to_rmat
 
 
 class SMPLEvaluator:
-    def __init__(self, fps: int = 30, nfft: int = 2048):
+    def __init__(self, fps: int = 30, nfft: int = 2048, num_workers: int = 4):
         """Evaluator for SMPL pose sequences using SO(3) Geodesic Distance and Clinical Gait Metrics."""
         self.fps = fps
         self.nfft = nfft
+        self.num_workers = num_workers
         self.trapz_fn = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
 
         # Standard 24 SMPL model joint names ordered by index
@@ -205,6 +207,7 @@ class SMPLEvaluator:
 
         results = defaultdict(lambda: defaultdict(list))
         per_sequence_results = {}
+        n_workers = min(self.num_workers if self.num_workers > 0 else 1, os.cpu_count() or 1)
 
         # MPJAE
         if compute_mpjae:
@@ -212,9 +215,10 @@ class SMPLEvaluator:
             if len(common_keys) > 0:
                 print(f"  [SMPLEvaluator] Computing MPJAE on {len(common_keys)} paired sequences...")
                 mpjae_tasks = [(k, gt_data[k], gen_data[k]) for k in common_keys]
-                mpjae_results = Parallel(n_jobs=-1)(
+                mpjae_results = Parallel(n_jobs=n_workers, backend="loky")(
                     delayed(self.compute_mpjae)(gt, gen, return_per_joint=True) for k, gt, gen in mpjae_tasks
                 )
+
                 for (k, _, _), per_joint_err in zip(mpjae_tasks, mpjae_results):
                     sev = labels.get(k, "Unknown")
                     for group_name, joint_indices in self.JOINT_GROUPS.items():
@@ -240,8 +244,10 @@ class SMPLEvaluator:
             gt_keys = [k for k in gt_data.keys() if not k.endswith('_trans')]
             gen_keys = [k for k in gen_data.keys() if not k.endswith('_trans')]
 
-            gt_clin = Parallel(n_jobs=-1)(delayed(self.compute_clinical_metrics)(gt_data[k]) for k in gt_keys) if gt_keys else []
-            gen_clin = Parallel(n_jobs=-1)(delayed(self.compute_clinical_metrics)(gen_data[k]) for k in gen_keys) if gen_keys else []
+            gt_clin = Parallel(n_jobs=n_workers, backend="loky")(
+                delayed(self.compute_clinical_metrics)(gt_data[k]) for k in gt_keys) if gt_keys else []
+            gen_clin = Parallel(n_jobs=n_workers, backend="loky")(
+                delayed(self.compute_clinical_metrics)(gen_data[k]) for k in gen_keys) if gen_keys else []
 
             metric_fields = [
                 ("ankle_bradykinesia", "Ankle_Bradykinesia"),

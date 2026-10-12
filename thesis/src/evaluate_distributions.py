@@ -53,25 +53,32 @@ class DistributionComparator:
 
     def compare(self, gt_data, gen_data):
         """Runs full comparison between ground truth and generated data dicts."""
-        results = {}
+        from joblib import Parallel, delayed
         common_severities = [k for k in gt_data.keys() if k in gen_data.keys()]
+        
+        def _eval_metric(sev, metric):
+            if metric not in gt_data[sev] or metric not in gen_data[sev]:
+                return None
+            gt_samples = gt_data[sev][metric]
+            gen_samples = gen_data[sev][metric]
+            return sev, metric, {
+                "KS_Stat": self.compute_ks(gt_samples, gen_samples),
+                "Wasserstein": self.compute_wasserstein(gt_samples, gen_samples),
+                "Norm_Wasserstein": self.compute_standardized_wasserstein(gt_samples, gen_samples)
+            }
 
-        for sev in common_severities:
-            results[sev] = {}
-            metrics_to_eval = self.metrics if self.metrics else gt_data[sev].keys()
+        tasks = [(sev, metric) for sev in common_severities 
+                 for metric in (self.metrics if self.metrics else gt_data[sev].keys())]
+                 
+        outcomes = Parallel(n_jobs=-1, backend="threading")(
+            delayed(_eval_metric)(sev, metric) for sev, metric in tasks
+        )
 
-            for metric in metrics_to_eval:
-                if metric not in gt_data[sev] or metric not in gen_data[sev]:
-                    continue
-
-                gt_samples = gt_data[sev][metric]
-                gen_samples = gen_data[sev][metric]
-
-                results[sev][metric] = {
-                    "KS_Stat": self.compute_ks(gt_samples, gen_samples),
-                    "Wasserstein": self.compute_wasserstein(gt_samples, gen_samples),
-                    "Norm_Wasserstein": self.compute_standardized_wasserstein(gt_samples, gen_samples)
-                }
+        results = {sev: {} for sev in common_severities}
+        for res in outcomes:
+            if res is not None:
+                sev, metric, metrics_dict = res
+                results[sev][metric] = metrics_dict
                 
         return results
 

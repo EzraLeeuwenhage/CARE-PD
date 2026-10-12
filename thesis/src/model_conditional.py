@@ -30,6 +30,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             'kinematic_weights': JOINT_MPJAE_WEIGHTS
         })
         self.cfg = cfg
+        self.num_workers = cfg['training'].get('num_workers', 4)
         
         # Normalization and representation attributes
         self.normalizer: MotionNormalizer = cfg.get('normalizer', None)
@@ -41,6 +42,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.lr = cfg['training'].get('learning_rate', 0.001)
         self.alpha_trans = cfg['training'].get('alpha_trans', 0.15) 
         self.alpha_label = cfg['training'].get('alpha_label', 0.50)
+        self.track_branch_grads = cfg['training'].get('track_branch_grads', False)
         self.num_steps = cfg['sampling'].get('num_steps', 100)
 
         self.AR_window_size = cfg['windowing'].get('total_window_size', 60)
@@ -62,7 +64,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             self.backbone = ConditionalBaselineBackbone(cfg, hidden_dim, class_embed_dim, time_embed_dim)
             self.flow_head = FlowHead(hidden_dim, self.backbone.seq_len, self.backbone.num_joints, self.backbone.pose_dim)
 
-        self.evaluator = SMPLEvaluator()
+        self.evaluator = SMPLEvaluator(num_workers=self.num_workers)
 
         self.pose_loss_fn = KinematicWeightedPoseLoss(
             scale_factor=self.pose_loss_scale, 
@@ -233,21 +235,21 @@ class ConditionalBaselineModel(pl.LightningModule):
         loss_total = ((1.0 - self.alpha_trans) * loss_pose) + (self.alpha_trans * loss_trans)
 
         # L2 Gradient Norm Tracking w.r.t. trainable params
-        params = [p for p in self.parameters() if p.requires_grad]
-        grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
-        grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
-        grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
-        grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
+        if self.track_branch_grads:
+            params = [p for p in self.parameters() if p.requires_grad]
+            grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
+            grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
+            grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
+            grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
+
+            self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
+            self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
 
         current_lr = self.optimizers().param_groups[0]['lr']
         self.log("train/lr", current_lr, on_step=False, on_epoch=True)
-        
         self.log("train/loss_pose", loss_pose, on_step=False, on_epoch=True)
         self.log("train/loss_trans", loss_trans, on_step=False, on_epoch=True)
         self.log("train/loss_total", loss_total, on_step=False, on_epoch=True)
-
-        self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
-        self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
         return loss_total
 
     def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100):
@@ -470,31 +472,42 @@ class ConditionalBaselineModel(pl.LightningModule):
         return val_mpjae_deg
 
     def configure_optimizers(self):
-      optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
-      max_epochs = self.cfg["training"].get("epochs", 1000)
-      warmup_epochs = self.cfg["training"].get("warmup_epochs", 30)
-      eta_min = self.cfg["training"].get("eta_min", 6e-5)
+        max_epochs = self.cfg["training"].get("epochs", 1000)
+        warmup_epochs = self.cfg["training"].get("warmup_epochs", 30)
+        eta_min = self.cfg["training"].get("eta_min", 6e-5)
 
-      warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
-          optimizer, start_factor=0.1, total_iters=warmup_epochs
-      )
+        warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=0.1, total_iters=warmup_epochs
+        )
 
-      cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-          optimizer, T_max=max_epochs - warmup_epochs, eta_min=eta_min
-      )
+        cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max_epochs - warmup_epochs, eta_min=eta_min
+        )
 
-      scheduler = torch.optim.lr_scheduler.SequentialLR(
-          optimizer,
-          schedulers=[warmup_scheduler, cosine_scheduler],
-          milestones=[warmup_epochs],
-      )
+        scheduler = torch.optim.lr_scheduler.SequentialLR(
+            optimizer,
+            schedulers=[warmup_scheduler, cosine_scheduler],
+            milestones=[warmup_epochs],
+        )
 
-      return {
-          "optimizer": optimizer,
-          "lr_scheduler": {
-              "scheduler": scheduler,
-              "interval": "epoch",
-              "frequency": 1,
-          },
-      }
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": scheduler,
+                "interval": "epoch",
+                "frequency": 1,
+            },
+        }
+
+    def on_before_optimizer_step(self, optimizer):
+        """Logs total parameter gradient norm."""
+        grad_norm_total = torch.linalg.vector_norm(
+            torch.stack([
+                torch.linalg.vector_norm(p.grad.detach()) 
+                for p in self.parameters() 
+                if p.grad is not None
+            ])
+        )
+        self.log("train/grad_norm_total", grad_norm_total, on_step=False, on_epoch=True)

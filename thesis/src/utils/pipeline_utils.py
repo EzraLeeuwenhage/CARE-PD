@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import json
 from pathlib import Path
@@ -175,7 +177,8 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val))
 
     # Parallel CPU GIF Rendering across all anchors
-    gif_paths = Parallel(n_jobs=min(4, len(render_tasks)))(
+    gif_workers = max(1, min(pl_module.num_workers, len(render_tasks), os.cpu_count() or 1))
+    gif_paths = Parallel(n_jobs=gif_workers, backend="loky")(
         delayed(render_three_way_gif)(
             t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5]
         ) for t in render_tasks
@@ -244,14 +247,14 @@ def format_and_convert(data_dict, cfg, is_joint_model=False, save_to_disk=False)
     }
 
 # EVALUATE AND PLOT
-def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_model=False, step_name="Validation"):
+def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_model=False, step_name="Epoch", num_workers=4):
     """Orchestrates global MPJAE pre-evaluation, splits datasets, and runs isolated tracks."""
     out_dir = memory_data["out_dir"]
     vis_out_dir = out_dir / f"visualizations_{step_name.replace(' ', '_')}"
     vis_out_dir.mkdir(parents=True, exist_ok=True)
 
     # MPJAE Evaluation (before splitting into standard and stationary sequences)
-    smpl_eval = SMPLEvaluator(fps=30)
+    smpl_eval = SMPLEvaluator(fps=30, num_workers=num_workers)
     _, global_mpjae_cache = smpl_eval.evaluate_from_memory(
         memory_data["gt_pose_dict"],
         memory_data["gen_pose_dict"],
@@ -281,10 +284,10 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
     standard_data, stationary_data = partition_motion_data(memory_data, min_travel=min_z_travel, disp_mode="euclidean")
 
     # Eval standard sequences
-    metrics_dict = evaluate_standard_track(standard_data, vis_out_dir, step_name=step_name)
+    metrics_dict = evaluate_standard_track(standard_data, vis_out_dir, num_workers=num_workers)
 
     # Eval stationary sequences
-    stationary_metrics = evaluate_stationary_track(stationary_data, vis_out_dir)
+    stationary_metrics = evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=num_workers)
     metrics_dict.update(stationary_metrics)
 
     # Confusion Matrices (Joint Model only)
@@ -316,8 +319,6 @@ def partition_motion_data(memory_data, min_travel=0.5, disp_mode="euclidean"):
             return float(np.linalg.norm(trans[-1] - trans[0]))
         elif disp_mode == "z_axis":
             return float(abs(trans[-1, 2] - trans[0, 2]))
-        else:
-            raise ValueError(f"Unknown displacement mode: {disp_mode}")
 
     # Identify valid sequence keys (excluding '_trans' suffix keys)
     seq_keys = [k for k in gt_poses.keys() if not k.endswith('_trans')]
@@ -370,14 +371,14 @@ def partition_motion_data(memory_data, min_travel=0.5, disp_mode="euclidean"):
 
     return standard_data, stationary_data
 
-def evaluate_standard_track(standard_data, vis_out_dir, step_name="Validation"):
+def evaluate_standard_track(standard_data, vis_out_dir, num_workers=4):
     """Executes kinematics and clinical evaluation exclusively on mobile sequences."""
-    h36m_eval = H36MEvaluator(fps=30, min_z_travel=0.0)
+    h36m_eval = H36MEvaluator(fps=30, min_z_travel=0.0, num_workers=num_workers)
     gt_h36m_data, _ = h36m_eval.evaluate_from_memory(standard_data["gt_h36m_dict"], standard_data["gt_key_to_severity"])
     gen_h36m_data, _ = h36m_eval.evaluate_from_memory(standard_data["gen_h36m_dict"], standard_data["gen_key_to_severity"])
 
-    smpl_eval = SMPLEvaluator(fps=30)
-    smpl_summary, smpl_cache_data = smpl_eval.evaluate_from_memory(
+    smpl_eval = SMPLEvaluator(fps=30, num_workers=num_workers)
+    _, smpl_cache_data = smpl_eval.evaluate_from_memory(
         standard_data["gt_pose_dict"], 
         standard_data["gen_pose_dict"], 
         standard_data["gt_key_to_severity"],
@@ -422,19 +423,19 @@ def evaluate_standard_track(standard_data, vis_out_dir, step_name="Validation"):
 
     return metrics_dict
 
-def evaluate_stationary_track(stationary_data, vis_out_dir):
+def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
     """Evaluates the 4 stationary metrics and renders the 2x2 comparison overview."""
     n_gt_stat = len([k for k in stationary_data["gt_pose_dict"] if not k.endswith('_trans')])
     n_gen_stat = len([k for k in stationary_data["gen_pose_dict"] if not k.endswith('_trans')])
     has_gen_data = (n_gen_stat > 0)
     print(f"  [Stationary Track] Evaluating {n_gt_stat} GT vs {n_gen_stat} Generated stationary sequences...")
 
-    h36m_eval = H36MEvaluator(fps=30, min_z_travel=0.0)
+    h36m_eval = H36MEvaluator(fps=30, min_z_travel=0.0, num_workers=num_workers)
     stat_h36m_gt, _ = h36m_eval.evaluate_from_memory(stationary_data["gt_h36m_dict"], stationary_data["gt_key_to_severity"])
     stat_h36m_gen, _ = (h36m_eval.evaluate_from_memory(stationary_data["gen_h36m_dict"], stationary_data["gen_key_to_severity"]) 
                         if has_gen_data else ({}, {}))
 
-    smpl_eval = SMPLEvaluator(fps=30)
+    smpl_eval = SMPLEvaluator(fps=30, num_workers=num_workers)
     _, stat_smpl_cache = smpl_eval.evaluate_from_memory(
         stationary_data["gt_pose_dict"], 
         stationary_data["gen_pose_dict"], 
