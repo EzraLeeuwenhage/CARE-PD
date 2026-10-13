@@ -1,9 +1,9 @@
 """
 Classifies sequences into 6 walking strata based on 1s smoothed planar ground speed.
-Utilizes a three-state model based on empirical distribution troughs:
-- Stationary (< 0.131 m/s)
-- Shuffling (0.131 - 0.310 m/s)
-- Mobile (>= 0.310 m/s)
+Utilizes empirical distribution boundaries:
+- Stationary: < 0.131 m/s
+- Shuffling:  0.131 - 0.310 m/s
+- Mobile:      >= 0.310 m/s
 """
 
 from collections import Counter
@@ -15,9 +15,8 @@ import numpy as np
 DATA_PATH = Path("thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz")
 OUT_JSON = Path("thesis/data/metadata/walking_strata_labels.json")
 
-# Empirical boundaries
 V_STATIONARY = 0.131  # Standing Exit
-V_MOBILITY = 0.310   # Shuffling Exit
+V_MOBILITY = 0.310    # Shuffling Exit
 
 FPS = 30
 SMOOTH_WINDOW = 30
@@ -39,6 +38,8 @@ def get_smoothed_planar_velocity(trans: np.ndarray, window_size: int = 30, fps: 
 
 def classify_sequence(v_smooth: np.ndarray, v_stat: float = 0.131, v_mob: float = 0.310) -> str:
     T = len(v_smooth)
+    
+    # Handle short sequences (< 1 sec)
     if T < 30:
         if np.mean(v_smooth) >= v_mob: return "Steady_Mobile"
         if np.mean(v_smooth) < v_stat: return "Strictly_Stationary"
@@ -47,27 +48,33 @@ def classify_sequence(v_smooth: np.ndarray, v_stat: float = 0.131, v_mob: float 
     q = max(int(T * 0.25), 10)
     start_v = np.mean(v_smooth[:q])
     end_v = np.mean(v_smooth[-q:])
-    
-    # Edge-driven transition checks take precedence over steady filters
-    if start_v < v_mob and end_v >= v_mob and np.mean(v_smooth[:q] < v_stat) >= 0.40:
+    start_stat_frac = np.mean(v_smooth[:q] < v_stat)
+    end_stat_frac = np.mean(v_smooth[-q:] < v_stat)
+
+    # Edge-driven transitions (checked first to catch concealed starts/stops)
+    # Initiation: starts with standing/shuffling and reaches sustained locomotion
+    if start_v < v_mob and end_v >= v_mob and (start_stat_frac >= 0.35 or start_v < v_stat * 1.25):
         return "Gait_Initiation"
-    if start_v >= v_mob and end_v < v_mob and np.mean(v_smooth[-q:] < v_stat) >= 0.40:
+
+    # Termination: starts with locomotion and ends with standing/stopping
+    if start_v >= v_mob and end_v < v_mob and (end_stat_frac >= 0.35 or end_v < v_stat * 1.25):
         return "Gait_Termination"
 
     frac_stat = np.mean(v_smooth < v_stat)
     frac_mob = np.mean(v_smooth >= v_mob)
     frac_shuff = np.mean((v_smooth >= v_stat) & (v_smooth < v_mob))
 
-    # Check for substantial shuffling or mid-sequence freezing
-    if frac_shuff >= 0.10:
-        return "Sustained_Shuffling"
-
-    # Steady states
+    # Pure steady states
     if frac_stat >= 0.80:
         return "Strictly_Stationary"
     if frac_mob >= 0.80:
         return "Steady_Mobile"
 
+    # Continuous hypokinetic locomotion (sustained shuffling across majority of trial)
+    if frac_shuff >= 0.50 or (frac_mob < 0.15 and frac_stat < 0.25):
+        return "Sustained_Shuffling"
+
+    # Episodic Freezing of Gait, motor blocks, and hesitation
     return "Mixed_Oscillation"
 
 
