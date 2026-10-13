@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 STRATA_JSON = Path("thesis/data/metadata/walking_strata_labels.json")
-BACKUP_JSON = Path("thesis/data/metadata/walking_strata_labels.backup.json")
+BACKUP_JSON = Path("thesis/data/metadata/walking_strata_labels_backup.json")
 AUDIT_JSON = Path("thesis/data/metadata/suspicious_steady_mobile.json")
 
 # Explicit reclassification mapping
