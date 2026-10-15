@@ -1,23 +1,54 @@
+from __future__ import annotations
+
 import json
-from pathlib import Path
 import random
 from collections import defaultdict
+from pathlib import Path
 import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
 
 
+_RAW_DATA_CACHE: dict[str, dict[str, np.ndarray]] = {}
+_SPLIT_CACHE: dict[tuple, tuple[dict[str, list[str]], dict[str, dict]]] = {}
+
+
+def extract_patient_id(key: str) -> str:
+    """Extracts base patient ID prefix from trial key (e.g. '037__037-16-001545' -> '037')."""
+    k = key.split('_down')[0] if '_down' in key else key
+    k = k.replace('generated_walk_', '').replace('_trans', '')
+    if '__' in k:
+        return k.split('__')[0]
+    return k.split('-')[0]
+
+
+def normalize_clip_key(key: str) -> str:
+    """Normalizes trial key string for consistent metadata dictionary lookups."""
+    base = key.split('_down')[0] if '_down' in key else key
+    base = base.replace('generated_walk_', '').replace('_trans', '')
+    return base
+
+
+def load_cached_raw_data(smpl_path: str | Path) -> dict[str, np.ndarray]:
+    """Loads and caches raw NPZ dictionary to avoid multiple heavy disk reads."""
+    path_str = str(smpl_path)
+    if path_str not in _RAW_DATA_CACHE:
+        with np.load(path_str, allow_pickle=True) as npz:
+            _RAW_DATA_CACHE[path_str] = {k: np.array(v) for k, v in npz.items()}
+    return _RAW_DATA_CACHE[path_str]
+
+
 class MotionNormalizer:
     """Handles bidirectional Z-score normalization for poses and translations/velocities."""
 
-    def __init__(self, stats):
+    def __init__(self, stats: dict[str, np.ndarray]):
         self.pose_mean = stats["pose_mean"]
         self.pose_std = np.clip(stats["pose_std"], a_min=1e-5, a_max=None)
         self.trans_mean = stats["trans_mean"]
         self.trans_std = np.clip(stats["trans_std"], a_min=1e-5, a_max=None)
 
     @classmethod
-    def from_sequences(cls, poses, trans_features):
+    def from_sequences(cls, poses: list[np.ndarray], trans_features: list[np.ndarray]) -> MotionNormalizer:
         cat_poses = np.concatenate(poses, axis=0)
         cat_trans = np.concatenate(trans_features, axis=0)
         return cls({
@@ -27,28 +58,28 @@ class MotionNormalizer:
             "trans_std": np.std(cat_trans, axis=0, keepdims=True),
         })
 
-    def normalize_pose(self, pose):
+    def normalize_pose(self, pose: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
         if isinstance(pose, torch.Tensor):
             mean = torch.as_tensor(self.pose_mean, dtype=pose.dtype, device=pose.device)
             std = torch.as_tensor(self.pose_std, dtype=pose.dtype, device=pose.device)
             return (pose - mean) / std
         return (pose - self.pose_mean) / self.pose_std
 
-    def denormalize_pose(self, pose):
+    def denormalize_pose(self, pose: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
         if isinstance(pose, torch.Tensor):
             mean = torch.as_tensor(self.pose_mean, dtype=pose.dtype, device=pose.device)
             std = torch.as_tensor(self.pose_std, dtype=pose.dtype, device=pose.device)
             return (pose * std) + mean
         return (pose * self.pose_std) + self.pose_mean
 
-    def normalize_trans(self, trans):
+    def normalize_trans(self, trans: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
         if isinstance(trans, torch.Tensor):
             mean = torch.as_tensor(self.trans_mean, dtype=trans.dtype, device=trans.device)
             std = torch.as_tensor(self.trans_std, dtype=trans.dtype, device=trans.device)
             return (trans - mean) / std
         return (trans - self.trans_mean) / self.trans_std
 
-    def denormalize_trans(self, trans):
+    def denormalize_trans(self, trans: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
         if isinstance(trans, torch.Tensor):
             mean = torch.as_tensor(self.trans_mean, dtype=trans.dtype, device=trans.device)
             std = torch.as_tensor(self.trans_std, dtype=trans.dtype, device=trans.device)
@@ -56,37 +87,170 @@ class MotionNormalizer:
         return (trans * self.trans_std) + self.trans_mean
 
 
-class SMPLDataset(Dataset):
-    """Base dataset class for Autoregressive Windowed Flow (AR-WG)."""
-    def __init__(self, cfg, mode='train', normalizer=None):
+def compute_patient_stratified_splits(
+    all_keys: list[str],
+    key_to_stratum: dict[str, str],
+    key_to_severity: dict[str, int],
+    eval_split: float = 0.1,
+    test_split: float = 0.2,
+    seed: int = 42,
+) -> tuple[dict[str, list[str]], dict[str, dict]]:
+    """Generates a zero-leakage, subject-exclusive dataset split ensuring full walking strata coverage."""
+    patient_to_keys = defaultdict(list)
+    patient_strata = defaultdict(set)
+    patient_sevs = defaultdict(set)
+
+    for k in all_keys:
+        pid = extract_patient_id(k)
+        base_k = normalize_clip_key(k)
+        stratum = key_to_stratum.get(base_k, "Steady_Mobile")
+        sev = key_to_severity.get(base_k, 0)
+
+        patient_to_keys[pid].append(k)
+        patient_strata[pid].add(stratum)
+        patient_sevs[pid].add(sev)
+
+    all_patients = sorted(patient_to_keys.keys())
+    total_seqs = len(all_keys)
+
+    # Edge-case guard: Single patient runs (e.g. overfit diagnostic)
+    if len(all_patients) < 3:
+        print(f"\n[DataLoader Notice] Single patient run detected ({all_patients}). Fallback to sequence slicing.")
+        n_test = max(1, int(total_seqs * test_split)) if total_seqs >= 3 else 0
+        n_eval = max(1, int(total_seqs * eval_split)) if total_seqs >= 2 else 0
+        train_end = max(0, total_seqs - n_eval - n_test)
+        eval_end = total_seqs - n_test
+        return {
+            'train': all_keys[:train_end],
+            'eval': all_keys[train_end:eval_end],
+            'test': all_keys[eval_end:],
+        }, {}
+
+    target_counts = {
+        'eval': max(1, int(total_seqs * eval_split)),
+        'test': max(1, int(total_seqs * test_split)),
+        'train': total_seqs - int(total_seqs * eval_split) - int(total_seqs * test_split),
+    }
+
+    # Count patients per stratum to order rarity
+    strata_patient_counts = defaultdict(int)
+    for pid, s_set in patient_strata.items():
+        for s in s_set:
+            strata_patient_counts[s] += 1
+
+    sorted_strata = sorted(strata_patient_counts.keys(), key=lambda s: strata_patient_counts[s])
+
+    split_patients = {'train': set(), 'eval': set(), 'test': set()}
+    split_seq_counts = {'train': 0, 'eval': 0, 'test': 0}
+    split_strata_covered = {'train': set(), 'eval': set(), 'test': set()}
+    assigned_patients = set()
+    active_splits = ['train'] + [s for s in ['eval', 'test'] if target_counts[s] > 0]
+
+    # Guaranteed Strata Coverage
+    for stratum in sorted_strata:
+        for split_name in active_splits:
+            if stratum in split_strata_covered[split_name]:
+                continue
+
+            candidates = [p for p in all_patients if p not in assigned_patients and stratum in patient_strata[p]]
+            if not candidates:
+                continue
+
+            def candidate_score(p):
+                new_strata_cnt = len(patient_strata[p] - split_strata_covered[split_name])
+                budget_penalty = -abs((split_seq_counts[split_name] + len(patient_to_keys[p])) - target_counts[split_name])
+                return (new_strata_cnt, budget_penalty)
+
+            candidates.sort(key=lambda p: (candidate_score(p), p), reverse=True)
+            chosen = candidates[0]
+
+            split_patients[split_name].add(chosen)
+            assigned_patients.add(chosen)
+            split_seq_counts[split_name] += len(patient_to_keys[chosen])
+            split_strata_covered[split_name].update(patient_strata[chosen])
+
+    # Budget Filling with Remaining Patients
+    rng = random.Random(seed)
+    remaining_patients = [p for p in all_patients if p not in assigned_patients]
+    rng.shuffle(remaining_patients)
+
+    for p in remaining_patients:
+        p_seqs = len(patient_to_keys[p])
+        deficits = {s: target_counts[s] - split_seq_counts[s] for s in ['eval', 'test']}
+        eligible = [s for s in ['eval', 'test'] if deficits[s] > 0]
+
+        if eligible:
+            best_split = max(eligible, key=lambda s: deficits[s])
+            split_patients[best_split].add(p)
+            split_seq_counts[best_split] += p_seqs
+            split_strata_covered[best_split].update(patient_strata[p])
+        else:
+            split_patients['train'].add(p)
+            split_seq_counts['train'] += p_seqs
+            split_strata_covered['train'].update(patient_strata[p])
+
+        assigned_patients.add(p)
+
+    split_keys = {
+        'train': [k for p in sorted(split_patients['train']) for k in sorted(patient_to_keys[p])],
+        'eval': [k for p in sorted(split_patients['eval']) for k in sorted(patient_to_keys[p])],
+        'test': [k for p in sorted(split_patients['test']) for k in sorted(patient_to_keys[p])],
+    }
+
+    stats = {
+        split_name: {
+            "patients": sorted(split_patients[split_name]),
+            "num_seqs": len(split_keys[split_name]),
+            "strata_covered": sorted(split_strata_covered[split_name]),
+        }
+        for split_name in ['train', 'eval', 'test']
+    }
+
+    # High-level overview table
+    print("\n" + "=" * 88)
+    print(f"ZERO-LEAKAGE SUBJECT-EXCLUSIVE DATASET SPLIT (Patients: {len(all_patients)} | Sequences: {total_seqs:,})")
+    print("=" * 88)
+    print(f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Patient IDs'}")
+    print("-" * 88)
+    for s_name in ['train', 'eval', 'test']:
+        p_list = stats[s_name]["patients"]
+        p_cnt = len(p_list)
+        s_cnt = stats[s_name]["num_seqs"]
+        pct = (s_cnt / max(total_seqs, 1)) * 100
+        strata_cnt = len(stats[s_name]["strata_covered"])
+        p_str = ", ".join(p_list[:6]) + ("..." if len(p_list) > 6 else "")
+        print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / 6 present  | {p_str}")
+    print("=" * 88 + "\n")
+
+    return split_keys, stats
+
+
+class BaseSMPLDataset(Dataset):
+    """Shared base dataset managing data loading, metadata resolution, and subject-exclusive splitting."""
+    def __init__(self, cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None):
         super().__init__()
         self.mode = mode
         self.cfg = cfg
-            
+
         self.window_size = self.cfg['windowing']['total_window_size']
         self.prefix_length = self.cfg['windowing']['prefix_length']
         self.step_size = self.cfg['windowing']['step_size']
-        
-        # Extract minimum z travel setting with a fallback default of 0.0
         self.min_z_travel = self.cfg['windowing'].get('min_z_travel', 0.0)
-        self.filter_z_travel = self.cfg['windowing'].get('filter_z_travel', True)
+        self.filter_z_travel = self.cfg['windowing'].get('filter_z_travel', False)
 
-        # root representation & normalization
         self.root_representation = self.cfg['data'].get('root_representation', 'absolute')
         self.normalize = self.cfg['data'].get('normalize', False)
         self.normalizer = normalizer
-        
+
         eval_split = self.cfg['training'].get('eval_split', 0.1)
         test_split = self.cfg['training'].get('test_split', 0.2)
+        split_seed = self.cfg['training'].get('split_seed', 42)
 
-        # Load the SMPL representation irrespective of 3D or 6D representation
-        with np.load(self.cfg['data']['smpl_path'], allow_pickle=True) as npz:
-            raw_data = {k: np.array(v) for k, v in npz.items()}
+        smpl_path = self.cfg['data']['smpl_path']
+        raw_data = load_cached_raw_data(smpl_path)
 
         self.pose_data = {}
         self.trans_data = {}
-
-        # Separate pose and translation data on suffix
         for key, tensor in raw_data.items():
             if not key.endswith('_trans'):
                 self.pose_data[key] = tensor
@@ -96,7 +260,6 @@ class SMPLDataset(Dataset):
                 else:
                     raise KeyError(f"Missing paired translation data for pose sequence: '{key}'")
 
-        # Compute translation features (velocity vs absolute) at parent sequence level
         self.trans_feature_data = {}
         for key, trans in self.trans_data.items():
             if self.root_representation == 'velocity':
@@ -107,166 +270,156 @@ class SMPLDataset(Dataset):
                 self.trans_feature_data[key] = trans
 
         patient_prefix = self.cfg['data'].get('patient_prefix')
-        
         if not patient_prefix or str(patient_prefix).lower() == 'all':
             all_keys = list(self.pose_data.keys())
         else:
             search_str = f"{patient_prefix}__"
             all_keys = [k for k in self.pose_data.keys() if k.startswith(search_str)]
-            
-        if not all_keys:
-            raise ValueError(f"No keys found for prefix: {patient_prefix}")
 
-        # Do stratified split on severity class
+        if not all_keys:
+            raise ValueError(f"No sequences found for prefix: {patient_prefix}")
+
         with open(self.cfg['data']['severity_labels_path'], "r") as f:
             metadata = json.load(f)
-            self.key_to_severity = metadata["key_to_severity"]
+            self.key_to_severity = metadata.get("key_to_severity", metadata)
 
-        # Pre-filter sequences so ONLY those that produce >= 1 valid chunk enter the split pool
-        valid_pool_keys, discarded_short, discarded_no_travel = self._filter_valid_sequences(all_keys)
-        self.discarded_keys = discarded_short
-
-        self.valid_keys, seq_stats = self._get_stratified_keys(
-            all_keys=valid_pool_keys, mode=mode, eval_split=eval_split, test_split=test_split
+        strata_labels_path = self.cfg['data'].get(
+            'walking_strata_labels_path', 
+            'thesis/data/metadata/walking_strata_labels.json'
         )
+        with open(strata_labels_path, "r") as f:
+            self.key_to_stratum = json.load(f)
 
-        # Compute stats only if normalization is enabled and no normalizer was injected
-        if self.normalize and self.normalizer is None:
-            self.normalizer = MotionNormalizer.from_sequences(
-                [self.pose_data[k] for k in self.valid_keys],
-                [self.trans_feature_data[k] for k in self.valid_keys],
+        valid_pool_keys, self.discarded_keys, self.discarded_no_travel = self._filter_valid_sequences(all_keys)
+
+        cache_key = (str(smpl_path), str(strata_labels_path), eval_split, test_split, split_seed, tuple(sorted(valid_pool_keys)))
+        if cache_key not in _SPLIT_CACHE:
+            _SPLIT_CACHE[cache_key] = compute_patient_stratified_splits(
+                all_keys=valid_pool_keys,
+                key_to_stratum=self.key_to_stratum,
+                key_to_severity=self.key_to_severity,
+                eval_split=eval_split,
+                test_split=test_split,
+                seed=split_seed,
             )
 
-        # use sliding windows to build index map
-        self.window_indices = []
-        total_chunks_inspected = 0
-        chunk_counts = defaultdict(int)
-        
-        for key in self.valid_keys:
-            num_frames = self.pose_data[key].shape[0]
-            base_key = key.split('_down')[0] if '_down' in key else key
-            sev = self.key_to_severity.get(base_key, 0)
+        splits_dict, self.split_stats = _SPLIT_CACHE[cache_key]
+        self.valid_keys = splits_dict[mode]
 
-            for start_idx in range(0, num_frames - self.window_size + 1, self.step_size):
-                total_chunks_inspected += 1
-                end_idx = start_idx + self.window_size
+        if self.normalize and self.normalizer is None:
+            train_keys = splits_dict['train']
+            self.normalizer = MotionNormalizer.from_sequences(
+                [self.pose_data[k] for k in train_keys],
+                [self.trans_feature_data[k] for k in train_keys],
+            )
 
-                # Compute Z-distance travelled across this specific sequence chunk
-                start_z = self.trans_data[key][start_idx, 2]
-                end_z = self.trans_data[key][end_idx - 1, 2]
-                z_travel = abs(end_z - start_z)
-                
-                if not self.filter_z_travel or z_travel >= self.min_z_travel:
-                    self.window_indices.append((key, start_idx))
-                    chunk_counts[sev] += 1
-                
-        self._print_split_summary(
-            mode=mode, seq_stats=seq_stats, chunk_counts=chunk_counts,
-            total_inspected=total_chunks_inspected, discarded_keys=self.discarded_keys,
-            discarded_no_travel=discarded_no_travel
-        )
-
-    def _get_stratified_keys(self, all_keys, mode, eval_split, test_split):
-        """Deterministically splits sequence keys by clinical severity class."""
-        from collections import defaultdict
-        class_groups = defaultdict(list)
-        for k in all_keys:
-            base_k = k.split('_down')[0] if '_down' in k else k
-            sev = self.key_to_severity.get(base_k, 0)
-            class_groups[sev].append(k)
-
-        stratified_keys = []
-        seq_stats = {}
-        for sev, keys_in_class in sorted(class_groups.items()):
-            keys_in_class.sort()
-            n_cls = len(keys_in_class)
-            n_test = max(1, int(n_cls * test_split)) if n_cls >= 1 else 0
-            n_eval = max(1, int(n_cls * eval_split)) if n_cls >= 2 else 0
-            
-            train_end = max(0, n_cls - n_eval - n_test)
-            eval_end = n_cls - n_test
-            
-            if mode == 'train': selected = keys_in_class[:train_end]
-            elif mode == 'eval': selected = keys_in_class[train_end:eval_end]
-            elif mode == 'test': selected = keys_in_class[eval_end:]
-                
-            stratified_keys.extend(selected)
-            seq_stats[sev] = (len(selected), n_cls)
-        return stratified_keys, seq_stats
-
-    def _filter_valid_sequences(self, all_keys):
-        """Pre-filters sequences to only include those that yield at least 1 valid chunk."""
+    def _filter_valid_sequences(self, all_keys: list[str]) -> tuple[list[str], list[str], list[str]]:
+        """Pre-filters candidate pool to sequences yielding valid motion canvases."""
         valid_seq_keys, discarded_short, discarded_no_travel = [], [], []
         for key in all_keys:
             num_frames = self.pose_data[key].shape[0]
             if num_frames < self.window_size:
                 discarded_short.append(key)
                 continue
-            
-            # make sure at least one chunk satisfies min_z_travel
-            has_valid_chunk = False
-            for start_idx in range(0, num_frames - self.window_size + 1, self.step_size):
-                end_idx = start_idx + self.window_size
-                start_z = self.trans_data[key][start_idx, 2]
-                end_z = self.trans_data[key][end_idx - 1, 2]
 
-                if not self.filter_z_travel or abs(end_z - start_z) >= self.min_z_travel:
-                    has_valid_chunk = True
-                    break
-                    
-            if has_valid_chunk: valid_seq_keys.append(key)
-            else: discarded_no_travel.append(key)
+            if self.filter_z_travel:
+                start_z = self.trans_data[key][0, 2]
+                end_z = self.trans_data[key][-1, 2]
+                if abs(end_z - start_z) < self.min_z_travel:
+                    discarded_no_travel.append(key)
+                    continue
+
+            valid_seq_keys.append(key)
         return valid_seq_keys, discarded_short, discarded_no_travel
 
-    def _print_split_summary(self, mode, seq_stats, chunk_counts, total_inspected, discarded_keys, discarded_no_travel):
-        print(f"\n{mode.upper()} SET (Windowed Chunks) [Representation: {self.root_representation.upper()}, Normalized: {self.normalize}]")
-        print(f" {'Severity':<10} | {'Sequences (Split / Total)':<26} | {'Valid Chunks':<12}")
-        print("-" * 65)
-        total_seq_selected = total_seq_all = total_chunks = 0
-        for sev in sorted(seq_stats.keys()):
-            sel_seq, all_seq = seq_stats[sev]
-            chunks = chunk_counts.get(sev, 0)
-            total_seq_selected += sel_seq
-            total_seq_all += all_seq
-            total_chunks += chunks
-            print(f"  Class {sev:<4} | {f'{sel_seq} / {all_seq}':<26} | {chunks:>10,}")
-            
-        print("-" * 65)
-        print(f" {'TOTAL':<10} | {f'{total_seq_selected} / {total_seq_all}':<26} | {total_chunks:>10,}")
-        
-        filtered_out = total_inspected - total_chunks
-        if filtered_out > 0: print(f"  * Filtered out {filtered_out:,} chunks with < {self.min_z_travel}m Z-travel.")
-        if discarded_no_travel: print(f"  * Excluded {len(discarded_no_travel)} entire sequence(s) (0 valid chunks).")
-        if discarded_keys: print(f"  * Discarded {len(discarded_keys)} short sequence(s).")
-
-    def __len__(self):
-        return len(self.window_indices)
-
-    def get_severity(self, idx):
+    def get_severity(self, idx: int) -> int:
         key = self.window_indices[idx][0]
-        base_key = key.split('_down')[0] if '_down' in key else key
+        base_key = normalize_clip_key(key)
         return self.key_to_severity.get(base_key, 0)
 
-    def __getitem__(self, idx):
+    def _print_split_summary(self, chunk_counts: dict[int, int], total_chunks: int, total_inspected: int):
+        pids = sorted({extract_patient_id(k) for k in self.valid_keys})
+        sev_seq_counts = defaultdict(int)
+        strata_counts = defaultdict(int)
+
+        for k in self.valid_keys:
+            base_k = normalize_clip_key(k)
+            sev = self.key_to_severity.get(base_k, 0)
+            stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
+            sev_seq_counts[sev] += 1
+            strata_counts[stratum] += 1
+
+        dataset_type = "Windowed Chunks" if isinstance(self, SMPLDataset) else "Full Sequences / Padded"
+        print(f"{self.mode.upper()} SET ({dataset_type}) [Representation: {self.root_representation.upper()}, Normalized: {self.normalize}]")
+        print(f" Patients: {len(pids)} | Sequences: {len(self.valid_keys):,} | Samples/Epoch: {total_chunks:,}")
+        print("-" * 65)
+        print(f" {'Severity':<10} | {'Sequences in Split':<24} | {'Samples/Epoch':<12}")
+        print("-" * 65)
+        for sev in [0, 1, 2, 3]:
+            s_cnt = sev_seq_counts.get(sev, 0)
+            c_cnt = chunk_counts.get(sev, 0)
+            print(f"  Class {sev:<4} | {s_cnt:<24} | {c_cnt:>10,}")
+        print("-" * 65)
+        print(" Walking Strata in Split:")
+        for s_name in ["Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling", "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"]:
+            count = strata_counts.get(s_name, 0)
+            print(f"  * {s_name:<22}: {count:>4} seqs")
+        print("-" * 65)
+        if self.discarded_no_travel:
+            print(f"  * Excluded {len(self.discarded_no_travel)} sequence(s) from pool (Z-travel < {self.min_z_travel}m).")
+        if self.discarded_keys:
+            print(f"  * Discarded {len(self.discarded_keys)} short sequence(s) (< {self.window_size} frames).\n")
+        else:
+            print()
+
+
+class SMPLDataset(BaseSMPLDataset):
+    """Dataset for Autoregressive Windowed Flow (AR-WG) with sliding windows."""
+    def __init__(self, cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None):
+        super().__init__(cfg, mode=mode, normalizer=normalizer)
+
+        self.window_indices = []
+        total_chunks_inspected = 0
+        chunk_counts = defaultdict(int)
+
+        for key in self.valid_keys:
+            num_frames = self.pose_data[key].shape[0]
+            base_key = normalize_clip_key(key)
+            sev = self.key_to_severity.get(base_key, 0)
+
+            for start_idx in range(0, num_frames - self.window_size + 1, self.step_size):
+                total_chunks_inspected += 1
+                end_idx = start_idx + self.window_size
+
+                start_z = self.trans_data[key][start_idx, 2]
+                end_z = self.trans_data[key][end_idx - 1, 2]
+                z_travel = abs(end_z - start_z)
+
+                if not self.filter_z_travel or z_travel >= self.min_z_travel:
+                    self.window_indices.append((key, start_idx))
+                    chunk_counts[sev] += 1
+
+        self._print_split_summary(chunk_counts, len(self.window_indices), total_chunks_inspected)
+
+    def __len__(self) -> int:
+        return len(self.window_indices)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor | str]:
         key, start_idx = self.window_indices[idx]
         end_idx = start_idx + self.window_size
-        
+
         pose_window = self.pose_data[key][start_idx:end_idx]
         trans_window = self.trans_feature_data[key][start_idx:end_idx]
 
-        # Apply global normalization before returning tensors
         if self.normalize:
             pose_window = self.normalizer.normalize_pose(pose_window)
             trans_window = self.normalizer.normalize_trans(trans_window)
-        
+
         cond_mask = np.zeros(self.window_size, dtype=bool)
         cond_mask[:self.prefix_length] = True
-        
-        # AR-WG windows are fixed length and never padded, so M_pad is strictly 0
         pad_mask = np.zeros(self.window_size, dtype=bool)
-        
         severity_score = self.get_severity(idx)
-        
+
         return {
             "pose": torch.tensor(pose_window, dtype=torch.float32),
             "trans": torch.tensor(trans_window, dtype=torch.float32),
@@ -279,96 +432,23 @@ class SMPLDataset(Dataset):
         }
 
 
-class FullSequenceSMPLDataset(Dataset):
-    """Dataset class for One-Shot Padded Flow (OS-SG) and AR-WG Evaluation."""
-    def __init__(self, cfg, mode='train', normalizer=None):
-        super().__init__()
-        self.mode = mode
-        self.cfg = cfg
+class FullSequenceSMPLDataset(BaseSMPLDataset):
+    """Dataset for One-Shot Padded Flow (OS-SG) and AR-WG Evaluation."""
+    def __init__(self, cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None):
+        super().__init__(cfg, mode=mode, normalizer=normalizer)
         self.max_len = cfg['windowing'].get('max_sequence_len', 200)
-        self.prefix_length = cfg['windowing']['prefix_length']
-        self.min_z_travel = cfg['windowing'].get('min_z_travel', 0.0)
-        self.filter_z_travel = cfg['windowing'].get('filter_z_travel', True)
-        
-        # Stride for extracting multiple windows from long sequences.
-        # Defaults to max_len (non-overlapping). Set to max_len // 2 for 50% overlap.
         self.stride = cfg['windowing'].get('full_seq_step_size', self.max_len)
 
-        # root representation & normalization
-        self.root_representation = self.cfg['data'].get('root_representation', 'absolute')
-        self.normalize = self.cfg['data'].get('normalize', False)
-        self.normalizer = normalizer
-
-        eval_split = self.cfg['training'].get('eval_split', 0.1)
-        test_split = self.cfg['training'].get('test_split', 0.2)
-
-        with np.load(self.cfg['data']['smpl_path'], allow_pickle=True) as npz:
-            raw_data = {k: np.array(v) for k, v in npz.items()}
-
-        self.pose_data = {}
-        self.trans_data = {}
-
-        for key, tensor in raw_data.items():
-            if not key.endswith('_trans'):
-                self.pose_data[key] = tensor
-                trans_key = f"{key}_trans"
-                if trans_key in raw_data:
-                    self.trans_data[key] = raw_data[trans_key]
-                else:
-                    raise KeyError(f"Missing paired translation data for pose sequence: '{key}'")
-
-        # Compute translation features (velocity vs absolute) at parent sequence level
-        self.trans_feature_data = {}
-        for key, trans in self.trans_data.items():
-            if self.root_representation == 'velocity':
-                vel = np.zeros_like(trans)
-                vel[1:] = trans[1:] - trans[:-1]
-                self.trans_feature_data[key] = vel
-            else:
-                self.trans_feature_data[key] = trans
-
-        patient_prefix = self.cfg['data'].get('patient_prefix')
-        
-        if not patient_prefix or str(patient_prefix).lower() == 'all':
-            all_keys = list(self.pose_data.keys())
-        else:
-            search_str = f"{patient_prefix}__"
-            all_keys = [k for k in self.pose_data.keys() if k.startswith(search_str)]
-            
-        if not all_keys:
-            raise ValueError(f"No keys found for prefix: {patient_prefix}")
-
-        with open(self.cfg['data']['severity_labels_path'], "r") as f:
-            metadata = json.load(f)
-            self.key_to_severity = metadata["key_to_severity"]
-
-        valid_pool_keys, discarded_short, discarded_no_travel = self._filter_valid_sequences(all_keys)
-        self.discarded_keys = discarded_short
-
-        self.valid_keys, seq_stats = self._get_stratified_keys(
-            all_keys=valid_pool_keys, mode=mode, eval_split=eval_split, test_split=test_split
-        )
-
-        # Compute stats only if normalization is enabled and no normalizer was injected
-        if self.normalize and self.normalizer is None:
-            self.normalizer = MotionNormalizer.from_sequences(
-                [self.pose_data[k] for k in self.valid_keys],
-                [self.trans_feature_data[k] for k in self.valid_keys],
-            )
-
-        # Build window index map
         self.window_indices = []
         chunk_counts = defaultdict(int)
 
         for key in self.valid_keys:
             num_frames = self.pose_data[key].shape[0]
-            base_key = key.split('_down')[0] if '_down' in key else key
+            base_key = normalize_clip_key(key)
             sev = self.key_to_severity.get(base_key, 0)
 
             if self.mode == 'train' and num_frames > self.max_len:
-                # Sliced window extraction across long sequences
                 starts = list(range(0, num_frames - self.max_len + 1, self.stride))
-                # Ensure the final frames are included if not aligned with stride
                 last_start = num_frames - self.max_len
                 if starts[-1] != last_start:
                     starts.append(last_start)
@@ -377,91 +457,18 @@ class FullSequenceSMPLDataset(Dataset):
                     self.window_indices.append((key, start_idx))
                     chunk_counts[sev] += 1
             else:
-                # Single window: start at 0 (val/test, or training sequences <= max_len)
                 self.window_indices.append((key, 0))
                 chunk_counts[sev] += 1
 
-        # Sort sequences by length for efficient batching during eval/test
         if self.mode != 'train':
             self.window_indices.sort(key=lambda item: self.pose_data[item[0]].shape[0])
 
-        self._print_split_summary(
-            mode=mode, seq_stats=seq_stats, chunk_counts=chunk_counts,
-            total_inspected=len(all_keys), discarded_keys=self.discarded_keys,
-            discarded_no_travel=discarded_no_travel
-        )
+        self._print_split_summary(chunk_counts, len(self.window_indices), len(self.valid_keys))
 
-    def _get_stratified_keys(self, all_keys, mode, eval_split, test_split):
-        class_groups = defaultdict(list)
-        for k in all_keys:
-            base_k = k.split('_down')[0] if '_down' in k else k
-            sev = self.key_to_severity.get(base_k, 0)
-            class_groups[sev].append(k)
-
-        stratified_keys = []
-        seq_stats = {}
-        for sev, keys_in_class in sorted(class_groups.items()):
-            keys_in_class.sort()
-            n_cls = len(keys_in_class)
-            n_test = max(1, int(n_cls * test_split)) if n_cls >= 1 else 0
-            n_eval = max(1, int(n_cls * eval_split)) if n_cls >= 2 else 0
-            
-            train_end = max(0, n_cls - n_eval - n_test)
-            eval_end = n_cls - n_test
-            
-            if mode == 'train': selected = keys_in_class[:train_end]
-            elif mode == 'eval': selected = keys_in_class[train_end:eval_end]
-            elif mode == 'test': selected = keys_in_class[eval_end:]
-                
-            stratified_keys.extend(selected)
-            seq_stats[sev] = (len(selected), n_cls)
-        return stratified_keys, seq_stats
-
-    def _filter_valid_sequences(self, all_keys):
-        valid_seq_keys, discarded_short, discarded_no_travel = [], [], []
-        for key in all_keys:
-            num_frames = self.pose_data[key].shape[0]
-            if num_frames <= self.prefix_length:
-                discarded_short.append(key)
-                continue
-            
-            # Require minimum z travel over the ENTIRE sequence
-            start_z = self.trans_data[key][0, 2]
-            end_z = self.trans_data[key][-1, 2]
-            if not self.filter_z_travel or abs(end_z - start_z) >= self.min_z_travel:
-                valid_seq_keys.append(key)
-            else:
-                discarded_no_travel.append(key)
-        return valid_seq_keys, discarded_short, discarded_no_travel
-
-    def _print_split_summary(self, mode, seq_stats, chunk_counts, total_inspected, discarded_keys, discarded_no_travel):
-        print(f"\n{mode.upper()} SET (Full Sequences / Windows) [Representation: {self.root_representation.upper()}, Normalized: {self.normalize}]")
-        print(f" {'Severity':<10} | {'Sequences (Split / Total)':<26} | {'Samples/Epoch':<14}")
-        print("-" * 58)
-        total_seq_selected = total_seq_all = total_samples = 0
-        for sev in sorted(seq_stats.keys()):
-            sel_seq, all_seq = seq_stats[sev]
-            samples = chunk_counts.get(sev, 0)
-            total_seq_selected += sel_seq
-            total_seq_all += all_seq
-            total_samples += samples
-            print(f"  Class {sev:<4} | {f'{sel_seq} / {all_seq}':<26} | {samples:>12,}")
-            
-        print("-" * 58)
-        print(f" {'TOTAL':<10} | {f'{total_seq_selected} / {total_seq_all}':<26} | {total_samples:>12,}")
-        
-        if discarded_no_travel: print(f"  * Excluded {len(discarded_no_travel)} sequence(s) from pool (Total Z-travel < {self.min_z_travel}m).")
-        if discarded_keys: print(f"  * Discarded {len(discarded_keys)} short sequence(s) (<= prefix length).")
-
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.window_indices)
 
-    def get_severity(self, idx):
-        key = self.window_indices[idx][0]
-        base_key = key.split('_down')[0] if '_down' in key else key
-        return self.key_to_severity.get(base_key, 0)
-
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor | str]:
         key, start_idx = self.window_indices[idx]
         raw_pose = self.pose_data[key]
         raw_trans = self.trans_feature_data[key]
@@ -471,7 +478,6 @@ class FullSequenceSMPLDataset(Dataset):
         T = pose.shape[0]
         pad_len = self.max_len - T
 
-        # Normalize prior to zero-padding so valid signal is zero-centered
         if self.normalize:
             pose = self.normalizer.normalize_pose(pose)
             trans = self.normalizer.normalize_trans(trans)
@@ -504,13 +510,14 @@ class FullSequenceSMPLDataset(Dataset):
 
 
 class OverfitWrapper(Dataset):
-    """Dynamically locks training and evaluation to N chained windows of an arbitrary walk."""
+    """Locks training and evaluation to N chained windows of an arbitrary walk."""
     _SHARED_LOCKED_KEY = None
     _SHARED_MAX_FRAMES = None
 
-    def __init__(self, dataset, cfg):
+    def __init__(self, dataset: Dataset, cfg: dict):
         super().__init__()
         self.dataset = dataset
+        self.mode = getattr(dataset, 'mode', 'train')
         self.normalizer = getattr(dataset, 'normalizer', None)
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
         target_sev = cfg['training'].get('overfit_severity_class', 0)
@@ -522,31 +529,37 @@ class OverfitWrapper(Dataset):
         step_size = cfg['windowing']['step_size']
         prefix_len = cfg['windowing']['prefix_length']
 
-        # Deterministically lock key across train and eval
-        if OverfitWrapper._SHARED_LOCKED_KEY is None:
+        # Invalidate cache if target severity or sequence pool changed
+        locked_k = OverfitWrapper._SHARED_LOCKED_KEY
+        is_invalid = (
+            locked_k is None
+            or locked_k not in dataset.valid_keys
+            or dataset.key_to_severity.get(normalize_clip_key(locked_k), -1) != target_sev
+        )
+
+        if is_invalid:
+            # Strictly select candidate keys from valid_keys present in this dataset
             candidate_keys = [
-                k for k in dataset.pose_data.keys()
-                if dataset.key_to_severity.get(k.split('_down')[0], 0) == target_sev
+                k for k in dataset.valid_keys
+                if dataset.key_to_severity.get(normalize_clip_key(k), 0) == target_sev
                 and dataset.pose_data[k].shape[0] >= (window_size if self.gen_mode != 'one_shot' else prefix_len)
             ]
             if not candidate_keys:
-                candidate_keys = sorted(dataset.pose_data.keys())
+                print(f"[Overfit Notice] No valid sequences of Class {target_sev}; falling back to available valid keys.")
+                candidate_keys = sorted(dataset.valid_keys)
             else:
                 candidate_keys.sort()
+
             OverfitWrapper._SHARED_LOCKED_KEY = rng.choice(candidate_keys)
 
         self.locked_key = OverfitWrapper._SHARED_LOCKED_KEY
         raw_seq_len = dataset.pose_data[self.locked_key].shape[0]
 
-        # Compute training/eval frame ceiling
         if self.gen_mode == 'one_shot':
-            # One-shot MLP requires the full canvas length (padded to max_sequence_len)
-            n_windows = 1
             max_trained_frames = req_max_len
         else:
             usable_len = min(raw_seq_len, req_max_len)
             if usable_len < window_size:
-                n_windows = 1
                 max_trained_frames = window_size
             else:
                 n_windows = (usable_len - window_size) // step_size + 1
@@ -554,9 +567,7 @@ class OverfitWrapper(Dataset):
 
         OverfitWrapper._SHARED_MAX_FRAMES = max_trained_frames
 
-        # Route indices based on dataset type
         if hasattr(dataset, 'window_indices') and isinstance(dataset, SMPLDataset):
-            # Training: extract all N sliding windows belonging to this key
             self.valid_indices = [
                 i for i, item in enumerate(dataset.window_indices)
                 if item[0] == self.locked_key and (item[1] + window_size) <= max_trained_frames
@@ -572,26 +583,25 @@ class OverfitWrapper(Dataset):
                 w_end = w_start + dataset.window_size
                 print(f"     * Window: frames [{w_start:03d} -> {w_end:03d}] (Length: {window_size})")
         else:
-            # Eval / Test: lock to the exact span [0 -> max_trained_frames]
             matching = [
                 i for i, item in enumerate(dataset.window_indices)
                 if item[0] == self.locked_key and item[1] == 0
             ]
             self.valid_indices = [matching[0]] if matching else [0]
-
             print(f"\n[OVERFIT MODE] Mode: {self.gen_mode.upper()} locked to sequence: '{self.locked_key}'")
             print(f"  -> Evaluation span: [000 -> {max_trained_frames:03d}] frames")
 
-        self.dummy_epoch_size = cfg['training']['batch_size'] * 10
+        # BUG 3 FIX: Only expand epoch size for training. Keep validation fast and non-bloated.
+        batch_size = cfg['training'].get('batch_size', 32)
+        self.epoch_size = (batch_size * 10) if self.mode == 'train' else max(1, len(self.valid_indices))
 
-    def __getattr__(self, name):
-        """Forward any attribute lookup to the underlying dataset instance."""
+    def __getattr__(self, name: str):
         return getattr(self.dataset, name)
 
-    def __len__(self):
-        return self.dummy_epoch_size
+    def __len__(self) -> int:
+        return self.epoch_size
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor | str]:
         actual_idx = self.valid_indices[idx % len(self.valid_indices)]
         sample = self.dataset[actual_idx]
 
@@ -607,19 +617,19 @@ class OverfitWrapper(Dataset):
         return sample
 
 
-def get_dataloader(cfg, mode='train', normalizer=None):
+def get_dataloader(cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None) -> DataLoader:
+    """Entry point factory creating train, eval, and test DataLoaders."""
     normalize_enabled = cfg['data'].get('normalize', False)
     if normalize_enabled and mode != 'train' and normalizer is None:
         raise ValueError(
             f"Cannot initialize dataloader in '{mode}' mode with normalize=True without an existing normalizer. "
             "Pass `normalizer=train_loader.dataset.normalizer`."
         )
-    
+
     gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
     is_train = mode == 'train'
     is_overfit = cfg['training'].get('overfit_severity_class', -1) >= 0
-    
-    # In overfit mode, route all splits to 'train' so eval has access to the train sequence
+
     dataset_mode = 'train' if is_overfit else mode
     dataset_cls = FullSequenceSMPLDataset if (gen_mode == 'one_shot' or not is_train) else SMPLDataset
 
@@ -627,7 +637,7 @@ def get_dataloader(cfg, mode='train', normalizer=None):
 
     if is_overfit:
         dataset = OverfitWrapper(dataset, cfg)
-    
+
     return DataLoader(
         dataset,
         batch_size=cfg['training']['batch_size'],

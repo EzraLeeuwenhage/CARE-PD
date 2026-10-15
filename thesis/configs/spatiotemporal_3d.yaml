@@ -1,13 +1,13 @@
 model:
-  name: "AR-SpatioTemporal-3D-(normalized+velocity)-v2"
-  generation_mode: "ar_rollout"       # Switch between "ar_rollout" and "one_shot"
+  name: "OneShot-SpatioTemporal-3D-(factored-attention)"
+  generation_mode: "one_shot"         # Switch between "ar_rollout" and "one_shot"
   backbone_type: "spatiotemporal"     # Switch between "mlp" and "spatiotemporal"
   is_joint_model: false
   hidden_dim: 256
-  num_heads: 8                        # number of attention heads for spatiotemporal backbone
-  dilations: [1, 2, 4, 8, 16]         # receptive field dilations for spatiotemporal backbone - 63 frames
-  class_embed_dim: 64
-  time_embed_dim: 64
+  num_heads: 8                        # 8 attention heads (d_k = 32)
+  num_layers: 4                       # 4 factored Spatio-Temporal blocks
+  class_embed_dim: 64                 # Learned nn.Embedding(4, 64)
+  time_embed_dim: 64                  # SinusoidalEmbedding(64) with tau * 1000.0
   num_classes: 4
 
 data:
@@ -18,6 +18,7 @@ data:
   smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
   patient_prefix: "all"
   severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
+  walking_strata_labels_path: "thesis/data/metadata/walking_strata_labels.json"
 
 windowing:
   total_window_size: 60
@@ -38,9 +39,11 @@ training:
 
   # path: thesis/data/processed/<model_name>/checkpoints/<ckpt_file>.ckpt
   resume_checkpoint: null
-  resume_trainer_state: false   # false: warm-start weights for N new epochs; true: restore optimizer & epoch count
-  resume_wandb_id: null         # run id for wandb to resume logging to the same run (or null to start a new run)
-  wandb_group: null             # set to older run name to group runs in same wandb project (or null to start new group)
+  resume_trainer_state: false     # false: warm-start weights for N new epochs; true: restore optimizer & epoch count
+  resume_wandb_id: null           # run id for wandb to resume logging to the same run (or null to start a new run)
+  
+  # set to older run name to group runs in same wandb project (or null to start new group)
+  wandb_group: null
 
   prefix_noise_std: 0.05        # Used for AR exposure bias mitigation
   path_smoothing_noise: 0.0     
@@ -48,25 +51,25 @@ training:
   prior_noise_scale: 1.0        # Used for informed prior generation
   use_cumsum_prior: true        # Set to true to have prefix accumulate noise over time
 
-  epochs: 500
-  learning_rate: 0.0003
-  warmup_epochs: 30
+  epochs: 300
+  learning_rate: 0.0005
+  warmup_epochs: 20
   eta_min: 0.00003
   batch_size: 32
   shuffle: true
 
-  eval_split: 0.1
-  test_split: 0.2
+  eval_split: 0.2
+  test_split: 0.1
 
-  log_interval: 10
+  log_interval: 5
   val_interval: 10
-  wandb_val_interval: 250       
+  wandb_val_interval: 50       
   eval_batches: -1              # -1 validates the entire validation split
   eval_batch_size: 32
-  num_workers: 5
+  num_workers: 9
 
   track_branch_grads: false     # Set to true only during diagnostic runs to avoid 2 overhead
-  gradient_clip_val: 3.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
+  gradient_clip_val: 4.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
   alpha_trans: 0.50             # Mixing weight [0, 1] balancing translation vs. pose
   alpha_label: 0.50             # Mixing weight [0, 1] balancing CTMC label vs. motion
   pose_loss_scale: 1.0          

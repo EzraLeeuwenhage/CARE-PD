@@ -72,26 +72,9 @@ class ConditionalBaselineModel(pl.LightningModule):
             pose_dim=self.backbone.pose_dim
         )
 
-    def _compute_prefix_speed(self, trans_prefix):
-        """Computes physical mean planar ground speed (m/s) across prefix frames."""
-        if self.normalize and self.normalizer is not None:
-            phys_trans = self.normalizer.denormalize_trans(trans_prefix)
-        else:
-            phys_trans = trans_prefix
-
-        if self.root_representation == 'velocity':
-            dx = phys_trans[:, 1:, 0]
-            dz = phys_trans[:, 1:, 2]
-        else:
-            dx = phys_trans[:, 1:, 0] - phys_trans[:, :-1, 0]
-            dz = phys_trans[:, 1:, 2] - phys_trans[:, :-1, 2]
-
-        planar_speed = torch.sqrt(dx**2 + dz**2 + 1e-8) * self.fps
-        return planar_speed.mean(dim=1, keepdim=True)  # (B, 1)
-
-    def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, prefix_speed=None):
+    def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, pad_mask=None):
         if self.flow_head is None:
-            return self.backbone(x_tau_dict, tau, severity_score, cond_mask=cond_mask, prefix_speed=prefix_speed)
+            return self.backbone(x_tau_dict, tau, severity_score, cond_mask=cond_mask, pad_mask=pad_mask)
         shared_latent = self.backbone(x_tau_dict, tau, severity_score)
         return self.flow_head(shared_latent)
 
@@ -110,9 +93,6 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         M_cond = batch['cond_mask']
         M_targ = ~M_cond
-
-        # Compute physical prefix speed once per batch
-        prefix_speed = self._compute_prefix_speed(trans_input[:, :self.prefix_len])
 
         x_0 = generate_x0(
             x_1, self.prefix_len, self.prior_noise_scale, 
@@ -135,7 +115,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         u_true = mask(sub(x_1, x_0), M_targ)
 
         # Predict and compute loss
-        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, prefix_speed=prefix_speed)
+        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, pad_mask=None)
         v_pred_masked = mask(v_pred, M_targ)
 
         _, _, trans_dim = v_pred['trans'].shape
@@ -159,8 +139,6 @@ class ConditionalBaselineModel(pl.LightningModule):
         M_static = M_cond | M_pad
         M_targ = ~M_static
 
-        prefix_speed = self._compute_prefix_speed(batch['trans'][:, :self.prefix_len])
-
         x_0 = generate_x0(
             x_1, self.prefix_len, self.prior_noise_scale, 
             use_cumsum=self.use_cumsum_prior, normalize=self.normalize
@@ -175,7 +153,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         # Target Vector Field: (x_1 - x_0) * M_targ
         u_true = mask(sub(x_1, x_0), M_targ)
 
-        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, prefix_speed=prefix_speed)
+        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, pad_mask=M_pad)
         v_pred_masked = mask(v_pred, M_targ)
 
         _, _, trans_dim = v_pred['trans'].shape
@@ -206,7 +184,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("train/loss_total", loss_total, on_step=False, on_epoch=True)
         return loss_total
 
-    def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100, cond_mask=None, prefix_speed=None):
+    def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100, cond_mask=None, pad_mask=None):
         """Euler ODE Solver strictly masking velocity updates to prevent prefix drift."""
         batch_size = x_tau['pose'].shape[0]
         dt = 1.0 / num_steps
@@ -222,7 +200,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             tau = step * dt
             tau_tensor = torch.full((batch_size, 1), tau, device=self.device)
             
-            v_pred = self(x_tau, tau_tensor, severity_score, cond_mask=cond_mask, prefix_speed=prefix_speed)
+            v_pred = self(x_tau, tau_tensor, severity_score, cond_mask=cond_mask, pad_mask=pad_mask)
             v_pred_masked = mask(v_pred, M_targ)
             
             delta_x = mul(v_pred_masked, torch.tensor([dt], device=self.device))
@@ -271,9 +249,6 @@ class ConditionalBaselineModel(pl.LightningModule):
             else:
                 window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:]
             
-            # Compute physical speed for the current window's prefix
-            prefix_speed = self._compute_prefix_speed(window_trans[:, :self.prefix_len])
-
             x1_window = {'pose': window_pose, 'trans': window_trans}
             
             x0_window = generate_x0(
@@ -282,7 +257,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             )
             x_tau = add(mask(x1_window, M_cond), mask(x0_window, M_targ))
             
-            x1 = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, prefix_speed=prefix_speed)
+            x1 = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, pad_mask=None)
 
             if not self.normalize and self.root_representation == 'absolute':
                 new_trans = x1['trans'][:, self.prefix_len:] + anchor_trans
@@ -316,8 +291,6 @@ class ConditionalBaselineModel(pl.LightningModule):
         M_pad = batch['pad_mask']
         M_static = M_cond | M_pad
         M_targ = ~M_static
-        
-        prefix_speed = self._compute_prefix_speed(true_dict['trans'][:, :self.prefix_len])
 
         if x_0 is None:
             x_0 = generate_x0(
@@ -326,7 +299,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             )
 
         x_tau = add(mask(true_dict, M_static), mask(x_0, M_targ))
-        gen_dict = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, prefix_speed=prefix_speed)
+        gen_dict = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, pad_mask=M_pad)
 
         gen_pose = gen_dict['pose']
         gen_trans = gen_dict['trans']
@@ -344,7 +317,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         return gen_pose, gen_trans
 
     def _compute_window_ar_metrics(self, batch, gen_pose, gen_trans):
-        """Computes per-window MPJAE and Translation MSE across AR rollout windows."""
+        """Computes per-window MPJAE and Translation MSE across sequence windows."""
         seq_lens = batch['seq_len']
         step_size = self.AR_window_size - self.prefix_len
         prefix_len = self.prefix_len
@@ -507,12 +480,15 @@ class ConditionalBaselineModel(pl.LightningModule):
             self.log("diag/pose_cos_sim", pose_cos_sim, on_step=False, on_epoch=True)
 
             # Translation diagnostics
+            v_trans_mag = torch.norm(v_pred_masked['trans'], p=2, dim=-1).mean()
+            u_trans_mag = torch.norm(u_true['trans'], p=2, dim=-1).mean()
+            self.log("diag/v_trans_mag", v_trans_mag, on_step=False, on_epoch=True)
+            self.log("diag/u_trans_mag", u_trans_mag, on_step=False, on_epoch=True)
+
             v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
             u_trans_flat = u_true['trans'].reshape(batch_size, -1)
             trans_cos_sim = F.cosine_similarity(v_trans_flat, u_trans_flat, dim=-1).mean()
             self.log("diag/trans_cos_sim", trans_cos_sim, on_step=False, on_epoch=True)
-            self.log("diag/v_trans_mag", torch.norm(v_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
-            self.log("diag/u_trans_mag", torch.norm(u_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
 
     def _log_separate_gradient_norms(self, loss_pose, loss_trans):
         """Logs L2 gradient norms for pose and translation losses separately."""
@@ -524,3 +500,21 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
         self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
+
+    def on_save_checkpoint(self, checkpoint):
+        """Strips '_orig_mod.' prefixes added by torch.compile before saving."""
+        state_dict = checkpoint.get("state_dict", {})
+        cleaned_state_dict = {
+            k.replace("._orig_mod.", "."): v 
+            for k, v in state_dict.items()
+        }
+        checkpoint["state_dict"] = cleaned_state_dict
+
+    def on_load_checkpoint(self, checkpoint):
+        """Strips '_orig_mod.' prefixes when loading checkpoints saved from compiled models."""
+        state_dict = checkpoint.get("state_dict", {})
+        cleaned_state_dict = {
+            k.replace("._orig_mod.", "."): v 
+            for k, v in state_dict.items()
+        }
+        checkpoint["state_dict"] = cleaned_state_dict

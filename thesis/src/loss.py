@@ -11,6 +11,9 @@ SMPL_24_JOINTS = [
 
 # Hardcoded kinematic importance weights based on gait impact and MPJAE variance
 JOINT_MPJAE_WEIGHTS = {
+    # root, (very important due to relative rotation tree)
+    "Pelvis": 5.0,
+
     # Knees (highest error)
     "L_Knee": 4.5, "R_Knee": 4.5,
 
@@ -18,8 +21,8 @@ JOINT_MPJAE_WEIGHTS = {
     "L_Hip": 3.5, "R_Hip": 3.5,
     "L_Ankle": 3.0, "R_Ankle": 3.0,
 
-    # Arm swing, root, and feet (still important walking joints)
-    "Pelvis": 2.0, "Spine1": 1.8,
+    # Arm swing and feet (still important walking joints)
+    "Spine1": 1.8,
     "L_Foot": 1.8, "R_Foot": 1.8,
     "L_Elbow": 1.5, "R_Elbow": 1.5,
     "L_Shoulder": 1.2, "R_Shoulder": 1.2,

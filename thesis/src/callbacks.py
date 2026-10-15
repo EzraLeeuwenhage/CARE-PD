@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import defaultdict
 import random
 import time
+import json
 
 import torch
 import torch.nn.functional as F
@@ -76,8 +77,24 @@ class WandBEvaluationCallback(Callback):
         self.h36m_regressor = torch.tensor(np.load('thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'), dtype=torch.float32)
         self.smpl_evaluator = SMPLEvaluator(fps=30, num_workers=self.num_workers)
 
+        # Load walking strata mapping
+        strata_path = Path("thesis/data/metadata/walking_strata_labels.json")
+        self.strata_map = {}
+        if strata_path.exists():
+            with open(strata_path, 'r') as f:
+                self.strata_map = json.load(f)
+        else:
+            print(f"  [W&B Callback Warning] Walking strata mapping not found at: {strata_path}")
+
+    def _normalize_key(self, key_str):
+        """Normalizes clip key strings for consistent metadata matching."""
+        k = str(key_str)
+        base = k.split('_down')[0] if '_down' in k else k
+        base = base.replace('generated_walk_', '').replace('_trans', '')
+        return base
+
     def _sample_anchors(self, trainer, pl_module):
-        """Samples and caches stratified anchors (single anchor in overfit mode, up to 5 in standard mode)."""
+        """Samples and caches stratified anchors (single anchor in overfit mode, up to 9 in standard mode)."""
         val_loader = trainer.val_dataloaders
         if isinstance(val_loader, list): 
             val_loader = val_loader[0]
@@ -88,12 +105,14 @@ class WandBEvaluationCallback(Callback):
         if is_overfit:
             print(f"\n[W&B Callback] Sampling Overfit Anchor Sequence (Class {target_overfit_sev})...")
         else:
-            print("\n[W&B Callback] Sampling 5 Stratified Anchor Sequences (4 Mobile, 1 Stationary)...")
+            print("\n[W&B Callback] Sampling 9 Stratified Anchor Sequences (4 Steady Mobile Classes, 5 Walking Strata)...")
 
         candidates_by_class = defaultdict(list)
         mobile_candidates = defaultdict(list)
         stationary_candidates = []
         all_candidates = []
+        candidates_by_stratum = defaultdict(list)
+        steady_mobile_by_class = defaultdict(list)
 
         for batch in val_loader:
             batch_size = batch['severity'].shape[0]
@@ -129,6 +148,15 @@ class WandBEvaluationCallback(Callback):
                     mobile_candidates[sev_val].append(single_sequence)
                 else:
                     stationary_candidates.append(single_sequence)
+
+                # Strata classification mapping
+                raw_key = single_sequence.get('key', single_sequence.get('seq_key', ''))
+                norm_key = self._normalize_key(raw_key)
+                stratum = self.strata_map.get(norm_key, "Unclassified")
+                single_sequence['stratum'] = stratum
+                candidates_by_stratum[stratum].append(single_sequence)
+                if stratum == "Steady_Mobile":
+                    steady_mobile_by_class[sev_val].append(single_sequence)
                 
         targets = {}
         used_keys = set()
@@ -158,18 +186,23 @@ class WandBEvaluationCallback(Callback):
                 targets[target_overfit_sev] = chosen
                 used_keys.add(get_seq_key(chosen))
         else:
-            # Standard mode: sample classes 0-3 with class-preserving fallback
+            # Sample 4 severity classes (0, 1, 2, 3) from Steady_Mobile stratum
             for c in [0, 1, 2, 3]:
+                avail_steady = [s for s in steady_mobile_by_class[c] if get_seq_key(s) not in used_keys]
                 avail_mobile = [s for s in mobile_candidates[c] if get_seq_key(s) not in used_keys]
                 avail_class = [s for s in candidates_by_class[c] if get_seq_key(s) not in used_keys]
 
-                if avail_mobile:
+                if avail_steady:
+                    chosen = random.choice(avail_steady)
+                elif avail_mobile:
+                    print(f"  [Notice] Class {c} has no unused Steady_Mobile sequence; \
+                          falling back to mobile candidate (disp >= {self.min_z}m).")
                     chosen = random.choice(avail_mobile)
                 elif avail_class:
-                    print(f"  [Warning] No mobile sequence with disp >= {self.min_z}m for Class {c}; using low-disp sample from Class {c}.")
+                    print(f"  [Warning] No mobile sequence for Class {c}; \
+                          falling back to low-disp sample from Class {c}.")
                     chosen = random.choice(avail_class)
                 else:
-                    # Fallback to any remaining unused sequence
                     avail_any = [s for s in all_candidates if get_seq_key(s) not in used_keys]
                     if avail_any:
                         print(f"  [Warning] No sequence found for Class {c}; falling back to available unused sequence.")
@@ -182,32 +215,48 @@ class WandBEvaluationCallback(Callback):
                     targets[c] = chosen
                     used_keys.add(get_seq_key(chosen))
 
-            # Sample stationary anchor guaranteeing key exclusion
-            available_stationary_sequences = [s for s in stationary_candidates if get_seq_key(s) not in used_keys]
-            if available_stationary_sequences:
-                chosen_stationary = random.choice(available_stationary_sequences)
-            else:
-                # If all strictly stationary sequences are already used, pick the candidate with the lowest displacement
-                avail_remaining = [s for s in all_candidates if get_seq_key(s) not in used_keys]
-                if avail_remaining:
-                    chosen_stationary = min(avail_remaining, key=lambda s: s.get('displacement', float('inf')))
-                    print(f"  [Notice] All strictly stationary sequences were assigned; selecting lowest-displacement unused candidate ({chosen_stationary['displacement']:.2f}m) for Stationary.")
-                elif stationary_candidates:
-                    print("  [Warning] Dataset exhausted; reusing stationary sequence.")
-                    chosen_stationary = random.choice(stationary_candidates)
-                else:
-                    chosen_stationary = None
-                    print("  [Warning] No stationary sequence found in val_loader.")
+            # Sample 5 walking strata anchors (guarded against scarce/missing classes)
+            SCARCE_STRATA = [
+                "Strictly_Stationary", 
+                "Sustained_Shuffling", 
+                "Gait_Initiation", 
+                "Gait_Termination", 
+                "Mixed_Oscillation"
+            ]
 
-            if chosen_stationary is not None:
-                targets["stationary"] = chosen_stationary
-                used_keys.add(get_seq_key(chosen_stationary))
+            for stratum_name in SCARCE_STRATA:
+                avail_stratum = [s for s in candidates_by_stratum[stratum_name] if get_seq_key(s) not in used_keys]
+                
+                if avail_stratum:
+                    chosen = random.choice(avail_stratum)
+                    targets[stratum_name] = chosen
+                    used_keys.add(get_seq_key(chosen))
+                else:
+                    candidates_in_stratum = candidates_by_stratum[stratum_name]
+                    if candidates_in_stratum:
+                        print(f"  [Warning] All sequences for stratum '{stratum_name}' were already assigned. \
+                              Reusing one to preserve stratum anchor.")
+                        chosen = random.choice(candidates_in_stratum)
+                        targets[stratum_name] = chosen
+                    else:
+                        # Guard: Stratum is completely missing in val_loader
+                        print(f"  [Strata Guard Warning] Stratum '{stratum_name}' has 0 sequences in validation set! \
+                              Skipping anchor.")
+                        # Fallback for Strictly_Stationary if missing from metadata classification
+                        if stratum_name == "Strictly_Stationary" and stationary_candidates:
+                            avail_stat = [s for s in stationary_candidates if get_seq_key(s) not in used_keys]
+                            chosen = min(avail_stat, key=lambda s: s.get('displacement', float('inf'))) if avail_stat \
+                                  else random.choice(stationary_candidates)
+                            targets["Strictly_Stationary"] = chosen
+                            used_keys.add(get_seq_key(chosen))
+                            print(f"  [Notice] Fallback: Assigned lowest-disp candidate ({chosen['displacement']:.2f}m) \
+                                   to Strictly_Stationary.")
 
         for sev_key, cand in targets.items():
             disp_val = cand.get('displacement', 0.0)
             single_sequence = {
                 k: v.to(pl_module.device) if torch.is_tensor(v) else v 
-                for k, v in cand.items() if k != 'displacement'
+                for k, v in cand.items() if k not in ('displacement', 'stratum')
             }
             
             # Generate and store a fixed random seed
@@ -231,7 +280,7 @@ class WandBEvaluationCallback(Callback):
                 "x_0": x_0,
                 "y_0": y_0
             }
-            label_name = f"Severity Class {sev_key}" if isinstance(sev_key, int) else "Stationary"
+            label_name = f"Severity Class {sev_key} (Steady Mobile)" if isinstance(sev_key, int) else f"Stratum {sev_key}"
             print(f"  -> Locked Random Anchor (Seed {seed}) for {label_name}")
             print(f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: {disp_val:.2f}m")
 
@@ -287,51 +336,94 @@ class WandBEvaluationCallback(Callback):
             "eval_metrics_trans/Overall_Trans_MSE": overall_trans_mse,
         }
 
-        if self.gen_mode == 'ar_rollout':
-            step_size = self.cfg['windowing'].get('step_size', 45)
+        # Per walking stratum / severity class MPJAE and trans MSE computation
+        strata_subsets = defaultdict(lambda: {"gt_pose": [], "gen_pose": [], "gt_trans": [], "gen_trans": []})
+        seq_keys = data_dict.get("keys", [])
 
-            # Window 0 (frames [prefix_len : prefix_len + step_size])
-            w0_gt = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
-            w0_gen = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
-            w0_gt_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
-            w0_gen_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
+        for idx, raw_k in enumerate(seq_keys):
+            k_val = raw_k[0] if isinstance(raw_k, (list, tuple)) else raw_k
+            norm_k = self._normalize_key(k_val)
+            stratum = self.strata_map.get(norm_k, "Steady_Mobile")
+            sev = int(data_dict["severities"][idx])
 
-            # Window 1 (frames [prefix_len + step_size : prefix_len + 2 * step_size])
-            w1_gt_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
-            w1_gen_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
-            w1_gt_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
-            w1_gen_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
+            gt_p = target_gt_pose[idx]
+            gen_p = target_gen_pose[idx]
+            gt_t = target_gt_trans[idx]
+            gen_t = target_gen_trans[idx]
 
-            # Last Window (terminal window per sequence for sequences with >= 2 windows)
-            w_last_gt_list, w_last_gen_list = [], []
-            w_last_gt_trans_list, w_last_gen_trans_list = [], []
-            for p_gt, p_gen, t_gt, t_gen in zip(data_dict["gt"]["pose"], data_dict["gen"]["pose"], data_dict["gt"]["trans"], data_dict["gen"]["trans"]):
-                n_wins = (p_gt.shape[1] - prefix_len) // step_size
-                if n_wins >= 2:
-                    w_start = prefix_len + (n_wins - 1) * step_size
-                    w_end = w_start + step_size
-                    w_last_gt_list.append(p_gt[:, w_start:w_end])
-                    w_last_gen_list.append(p_gen[:, w_start:w_end])
-                    w_last_gt_trans_list.append(t_gt[:, w_start:w_end])
-                    w_last_gen_trans_list.append(t_gen[:, w_start:w_end])
+            # Dividde main Steady_Mobile stratum by severity class
+            if stratum == "Steady_Mobile":
+                sub_key = f"Steady_Mobile_sev_{sev}"
+                strata_subsets[sub_key]["gt_pose"].append(gt_p)
+                strata_subsets[sub_key]["gen_pose"].append(gen_p)
+                strata_subsets[sub_key]["gt_trans"].append(gt_t)
+                strata_subsets[sub_key]["gen_trans"].append(gen_t)
+            else:
+                # Smaller strata
+                strata_subsets[stratum]["gt_pose"].append(gt_p)
+                strata_subsets[stratum]["gen_pose"].append(gen_p)
+                strata_subsets[stratum]["gt_trans"].append(gt_t)
+                strata_subsets[stratum]["gen_trans"].append(gen_t)
 
-            if w0_gt.shape[1] > 0 and len(w1_gt_list) > 0:
-                w0_err = self.smpl_evaluator.compute_mpjae(w0_gt, w0_gen) * (180.0 / np.pi)
-                w1_err = self.smpl_evaluator.compute_mpjae(torch.cat(w1_gt_list, dim=1), torch.cat(w1_gen_list, dim=1)) * (180.0 / np.pi)
-                wandb_logs["eval_metrics_mpjae/MPJAE_win0_deg"] = w0_err
-                wandb_logs["eval_metrics_mpjae/MPJAE_win1_deg"] = w1_err
-                wandb_logs["eval_metrics_trans/Trans_MSE_win0"] = F.mse_loss(w0_gen_trans, w0_gt_trans).item()
-                wandb_logs["eval_metrics_trans/Trans_MSE_win1"] = F.mse_loss(torch.cat(w1_gen_trans_list, dim=1), torch.cat(w1_gt_trans_list, dim=1)).item()
+        for group_name, tensors in sorted(strata_subsets.items()):
+            s_gt_p = torch.cat(tensors["gt_pose"], dim=1)
+            s_gen_p = torch.cat(tensors["gen_pose"], dim=1)
+            s_gt_t = torch.cat(tensors["gt_trans"], dim=1)
+            s_gen_t = torch.cat(tensors["gen_trans"], dim=1)
 
-                if len(w_last_gt_list) > 0:
-                    w_last_gt = torch.cat(w_last_gt_list, dim=1)
-                    w_last_gen = torch.cat(w_last_gen_list, dim=1)
-                    w_last_err = self.smpl_evaluator.compute_mpjae(w_last_gt, w_last_gen) * (180.0 / np.pi)
-                    wandb_logs["eval_metrics_mpjae/MPJAE_last_win_deg"] = w_last_err
+            s_mpjae_rad = self.smpl_evaluator.compute_mpjae(s_gt_p, s_gen_p)
+            s_mpjae_deg = s_mpjae_rad * (180.0 / np.pi)
+            s_trans_mse = F.mse_loss(s_gen_t, s_gt_t).item()
 
-                    w_last_gt_trans = torch.cat(w_last_gt_trans_list, dim=1)
-                    w_last_gen_trans = torch.cat(w_last_gen_trans_list, dim=1)
-                    wandb_logs["eval_metrics_trans/Trans_MSE_last_win"] = F.mse_loss(w_last_gen_trans, w_last_gt_trans).item()
+            # Log pure scalars to W&B
+            wandb_logs[f"eval_strata/{group_name}_mpjae"] = s_mpjae_deg
+            wandb_logs[f"eval_strata/{group_name}_trans"] = s_trans_mse
+
+        # Evaluate MPJAE and Trans MSE per sequence window
+        step_size = self.cfg['windowing'].get('step_size', 45)
+        
+        # Window 0 (frames [prefix_len : prefix_len + step_size])
+        w0_gt = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
+        w0_gen = torch.cat([p[:, prefix_len:prefix_len + step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + step_size], dim=1)
+        w0_gt_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
+        w0_gen_trans = torch.cat([t[:, prefix_len:prefix_len + step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + step_size], dim=1)
+
+        # Window 1 (frames [prefix_len + step_size : prefix_len + 2 * step_size])
+        w1_gt_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gt"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
+        w1_gen_list = [p[:, prefix_len + step_size:prefix_len + 2 * step_size] for p in data_dict["gen"]["pose"] if p.shape[1] >= prefix_len + 2 * step_size]
+        w1_gt_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gt"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
+        w1_gen_trans_list = [t[:, prefix_len + step_size:prefix_len + 2 * step_size] for t in data_dict["gen"]["trans"] if t.shape[1] >= prefix_len + 2 * step_size]
+
+        # Last Window (terminal window per sequence for sequences with >= 2 windows)
+        w_last_gt_list, w_last_gen_list = [], []
+        w_last_gt_trans_list, w_last_gen_trans_list = [], []
+        for p_gt, p_gen, t_gt, t_gen in zip(data_dict["gt"]["pose"], data_dict["gen"]["pose"], data_dict["gt"]["trans"], data_dict["gen"]["trans"]):
+            n_wins = (p_gt.shape[1] - prefix_len) // step_size
+            if n_wins >= 2:
+                w_start = prefix_len + (n_wins - 1) * step_size
+                w_end = w_start + step_size
+                w_last_gt_list.append(p_gt[:, w_start:w_end])
+                w_last_gen_list.append(p_gen[:, w_start:w_end])
+                w_last_gt_trans_list.append(t_gt[:, w_start:w_end])
+                w_last_gen_trans_list.append(t_gen[:, w_start:w_end])
+
+        if w0_gt.shape[1] > 0 and len(w1_gt_list) > 0:
+            w0_err = self.smpl_evaluator.compute_mpjae(w0_gt, w0_gen) * (180.0 / np.pi)
+            w1_err = self.smpl_evaluator.compute_mpjae(torch.cat(w1_gt_list, dim=1), torch.cat(w1_gen_list, dim=1)) * (180.0 / np.pi)
+            wandb_logs["eval_metrics_mpjae/MPJAE_win0_deg"] = w0_err
+            wandb_logs["eval_metrics_mpjae/MPJAE_win1_deg"] = w1_err
+            wandb_logs["eval_metrics_trans/Trans_MSE_win0"] = F.mse_loss(w0_gen_trans, w0_gt_trans).item()
+            wandb_logs["eval_metrics_trans/Trans_MSE_win1"] = F.mse_loss(torch.cat(w1_gen_trans_list, dim=1), torch.cat(w1_gt_trans_list, dim=1)).item()
+
+            if len(w_last_gt_list) > 0:
+                w_last_gt = torch.cat(w_last_gt_list, dim=1)
+                w_last_gen = torch.cat(w_last_gen_list, dim=1)
+                w_last_err = self.smpl_evaluator.compute_mpjae(w_last_gt, w_last_gen) * (180.0 / np.pi)
+                wandb_logs["eval_metrics_mpjae/MPJAE_last_win_deg"] = w_last_err
+
+                w_last_gt_trans = torch.cat(w_last_gt_trans_list, dim=1)
+                w_last_gen_trans = torch.cat(w_last_gen_trans_list, dim=1)
+                wandb_logs["eval_metrics_trans/Trans_MSE_last_win"] = F.mse_loss(w_last_gen_trans, w_last_gt_trans).item()
 
         # Evaluate distributions
         if not is_overfit:
@@ -396,16 +488,20 @@ class WandBEvaluationCallback(Callback):
 
         # Log visualizations to W&B 
         for p, sev in zip(gif_paths, self.anchors.keys()):
+            caption_str = f"Severity Class {sev} (Epoch {display_epoch})" if isinstance(sev, int) \
+                else f"Stratum {sev} (Epoch {display_epoch})"
             wandb_logs[f"eval_visuals/anchor_class_{sev}"] = wandb.Image(
                 str(p.resolve()),
-                caption=f"Severity Class {sev} (Epoch {display_epoch})"
+                caption=caption_str
             )
 
         # Log 1D kinematic signal plots
         for p, sev in zip(kin_paths, self.anchors.keys()):
+            caption_str = f"1D Kinematics Class {sev} (Epoch {display_epoch})" if isinstance(sev, int) \
+                else f"1D Kinematics Stratum {sev} (Epoch {display_epoch})"
             wandb_logs[f"eval_visuals/anchor_class_{sev}_kinematics"] = wandb.Image(
                 str(p.resolve()),
-                caption=f"1D Kinematics Class {sev} (Epoch {display_epoch})"
+                caption=caption_str
             )
 
         trainer.logger.experiment.log(wandb_logs, step=trainer.global_step)

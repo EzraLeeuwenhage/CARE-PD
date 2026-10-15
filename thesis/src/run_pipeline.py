@@ -1,3 +1,4 @@
+import os
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
@@ -66,6 +67,7 @@ if __name__ == "__main__":
     wandb_logger = WandbLogger(experiment=run)
 
     print(f"\nStarting model train-test pipeline for '{model_name}' (Joint Model: {is_joint_model})...")
+    print(f"Allocated vCPUs: {os.cpu_count()}")
 
     model_class = ConditionalBaselineModel if not is_joint_model else JointBaselineModel
 
@@ -86,7 +88,9 @@ if __name__ == "__main__":
     else:
         model = model_class(cfg)
 
-    # model = torch.compile(model)
+    if hasattr(model, "backbone"):
+        model.backbone = torch.compile(model.backbone)
+        print("[Torch Compile] Successfully compiled model backbone.")
     
     log_interval = cfg['training'].get('log_interval', 5)
     val_interval = cfg['training'].get('val_interval', 10)
@@ -127,7 +131,13 @@ if __name__ == "__main__":
 
     print("\n--- PHASE 1: TRAINING ---")
     fit_ckpt_path = str(resume_ckpt) if (resume_ckpt and resume_trainer_state) else None
-    trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=eval_loader, ckpt_path=fit_ckpt_path)
+    trainer.fit(
+        model, 
+        train_dataloaders=train_loader, 
+        val_dataloaders=eval_loader, 
+        ckpt_path=fit_ckpt_path, 
+        weights_only=False
+    )
 
     final_ckpt_path = out_dir_path / "checkpoints" / f"final_completed_epoch_{epochs}.ckpt"
     trainer.save_checkpoint(str(final_ckpt_path))
@@ -183,10 +193,22 @@ if __name__ == "__main__":
         if is_joint_model:
             dist_metrics["test_metrics/label_accuracy"] = test_label_acc
 
+        # Subdivide test visuals
         for img_path in vis_dir.glob("*.png"):
-            dist_metrics[f"test_visuals/{img_path.stem}"] = wandb.Image(str(img_path))
+            stem = img_path.stem
+            if "stationary" in stem:
+                dist_metrics[f"test_stationary/{stem}"] = wandb.Image(str(img_path))
+            elif "sequence_length" in stem:
+                dist_metrics[f"test_sequence_length/{stem}"] = wandb.Image(str(img_path))
+            elif "smpl" in stem:
+                dist_metrics[f"test_smpl/{stem}"] = wandb.Image(str(img_path))
+            elif "h36m" in stem:
+                dist_metrics[f"test_h36m/{stem}"] = wandb.Image(str(img_path))
+            else:
+                dist_metrics[f"test_visuals/{stem}"] = wandb.Image(str(img_path))
         
-        run.log(dist_metrics, step=trainer.global_step)
+        final_step = trainer.global_step + 1 if trainer.global_step > 0 else 1
+        run.log(dist_metrics, step=final_step)
     else: 
         print("[OVERFIT MODE] Skipping Test Generation and Evaluation.")
 

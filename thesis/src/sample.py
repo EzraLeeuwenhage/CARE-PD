@@ -28,6 +28,7 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
     all_gt_pose, all_gt_trans = [], []
     all_gen_pose, all_gen_trans = [], []
     all_gt_severities, all_gen_severities, all_prior_severities = [], [], []
+    all_keys = []
     
     for i, batch in enumerate(tqdm(dataloader, desc=desc, leave=False)):
         if max_batches > 0 and i >= int(max_batches):
@@ -35,6 +36,15 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
             
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
         batch_size = batch['severity'].shape[0]
+
+        # Extract sequence keys
+        if 'key' in batch:
+            if isinstance(batch['key'], list):
+                all_keys.extend(batch['key'])
+            elif isinstance(batch['key'], (torch.Tensor, np.ndarray)):
+                all_keys.extend(batch['key'].tolist())
+            else:
+                all_keys.append(batch['key'])
 
         # Map batch ground truth to physical space if normalized
         batch_gt_pose = batch['pose']
@@ -91,5 +101,6 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
         "gen": {"pose": all_gen_pose, "trans": all_gen_trans},
         "severities": all_gt_severities,
         "gen_severities": all_gen_severities,
-        "prior_severities": all_prior_severities
+        "prior_severities": all_prior_severities,
+        "keys": all_keys
     }
