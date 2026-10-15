@@ -252,6 +252,7 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
         ax.grid(axis='y', linestyle='--', alpha=0.5)
 
         # Distance badges with neutral background
+        # Distance badges with neutral background
         if distances_df is not None:
             y_min_auto, y_max_auto = ax.get_ylim()
             y_range = max(y_max_auto - y_min_auto, 1e-5)
@@ -265,8 +266,14 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
                 if not match.empty:
                     ks = match.iloc[0]['KS_Stat']
                     w = match.iloc[0]['Wasserstein']
+                    
+                    if not np.isnan(ks) and not np.isnan(w):
+                        badge_text = f"K: {ks:.2f}\nW: {w:.2f}"
+                    else:
+                        badge_text = "K: N/A\nW: N/A"
+
                     ax.text(
-                        x_idx, y_max_auto + (y_range * 0.10), f"K: {ks:.2f}\nW: {w:.2f}",
+                        x_idx, y_max_auto + (y_range * 0.10), badge_text,
                         ha='center', va='bottom', fontsize=10, fontweight='bold',
                         bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.3', alpha=0.9)
                     )
@@ -443,9 +450,10 @@ if __name__ == "__main__":
                 m_name = spec["name"]
                 gt_k = spec["gt_key"]
                 gen_k = spec["gen_key"]
-                if gt_k in metrics and gen_k in metrics:
-                    gt_comp[c_key][m_name] = np.array(metrics[gt_k])
-                    gen_comp[c_key][m_name] = np.array(metrics[gen_k])
+                
+                # Retrieve arrays or empty arrays if absent
+                gt_comp[c_key][m_name] = np.array(metrics.get(gt_k, []))
+                gen_comp[c_key][m_name] = np.array(metrics.get(gen_k, []))
 
         comparator = DistributionComparator()
         results = comparator.compare(gt_comp, gen_comp)

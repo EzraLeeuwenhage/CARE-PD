@@ -460,8 +460,8 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
             stationary_records.append({"Severity Class": cls_name, "Source": "Ground Truth", "Metric": "mean_global_walking_speed", "Value": x})
         gt_stat_comp[c_comp]["Global Walking Speed"] = np.array(v_gt)
 
-        if has_gen_data and sev_key in stat_h36m_gen:
-            v_gen = stat_h36m_gen[sev_key].get("mean_global_walking_speed", [])
+        if has_gen_data:
+            v_gen = stat_h36m_gen.get(sev_key, {}).get("mean_global_walking_speed", [])
             for x in v_gen: 
                 stationary_records.append({"Severity Class": cls_name, "Source": "Generated", "Metric": "mean_global_walking_speed", "Value": x})
             gen_stat_comp[c_comp]["Global Walking Speed"] = np.array(v_gen)
@@ -472,8 +472,8 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
             stationary_records.append({"Severity Class": cls_name, "Source": "Ground Truth", "Metric": "mean_cadence", "Value": x})
         gt_stat_comp[c_comp]["Mean Cadence"] = np.array(c_gt)
 
-        if has_gen_data and sev_key in stat_h36m_gen:
-            c_gen = stat_h36m_gen[sev_key].get("mean_cadence", [])
+        if has_gen_data:
+            c_gen = stat_h36m_gen.get(sev_key, {}).get("mean_cadence", [])
             for x in c_gen: 
                 stationary_records.append({"Severity Class": cls_name, "Source": "Generated", "Metric": "mean_cadence", "Value": x})
             gen_stat_comp[c_comp]["Mean Cadence"] = np.array(c_gen)

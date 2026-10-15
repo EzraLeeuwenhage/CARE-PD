@@ -1,6 +1,7 @@
 import matplotlib.pyplot as plt
 import seaborn as sns
 import pandas as pd
+import numpy as np
 
 
 # ---------------------------------------------------------
@@ -9,36 +10,51 @@ import pandas as pd
 def prepare_combined_dataframe(gt_data, gen_data):
     """
     Merges ground-truth and generated data dicts into one dataframe.
-    Adds 'Source' column for Seaborn boxplots plotting.
+    Iterates over the union of classes so classes with only GT or only Gen data
+    are still included in the visualization.
     """
     records = []
-    keys = ["overall"] + sorted([k for k in gt_data.keys() if k != "overall"])
+    
+    # Build union of all severity classes across GT and Gen
+    all_classes = set(gt_data.keys()) | set(gen_data.keys())
+    all_classes.discard("overall")
+    sorted_classes = sorted(list(all_classes), key=lambda x: int(x) if str(x).isdigit() else str(x))
+    keys = ["overall"] + sorted_classes
 
     for cls_key in keys:
-        n_seq_gt = len(gt_data[cls_key]["sequence_length"])
-        n_seq_gen = len(gen_data[cls_key]["sequence_length"]) if cls_key in gen_data else 0
-        
+        gt_dict = gt_data.get(cls_key, {})
+        gen_dict = gen_data.get(cls_key, {})
+
+        n_seq_gt = len(gt_dict.get("sequence_length", []))
+        n_seq_gen = len(gen_dict.get("sequence_length", []))
+
+        # Skip if neither source contains sequences for this class
+        if n_seq_gt == 0 and n_seq_gen == 0:
+            continue
+
         cls_name = "Overall" if cls_key == "overall" else f"Class {cls_key}"
-        
-        # Compact label to prevent x-axis text overlapping
         label = f"{cls_name}\n({n_seq_gt} / {n_seq_gen})"
 
-        # ground truth data
-        for i in range(n_seq_gt):
-            rec = {"Class_Label": label, "Class_ID": cls_key, "Source": "Ground Truth"}
-            for k, v in gt_data[cls_key].items():
-                rec[k] = v[i]
-            records.append(rec)
-            
-        # Generated data
-        if cls_key in gen_data:
+        # Ground truth records
+        if n_seq_gt > 0:
+            for i in range(n_seq_gt):
+                rec = {"Class_Label": label, "Class_ID": cls_key, "Source": "Ground Truth"}
+                for k, v in gt_dict.items():
+                    if i < len(v):
+                        rec[k] = v[i]
+                records.append(rec)
+
+        # Generated records
+        if n_seq_gen > 0:
             for i in range(n_seq_gen):
                 rec = {"Class_Label": label, "Class_ID": cls_key, "Source": "Generated"}
-                for k, v in gen_data[cls_key].items():
-                    rec[k] = v[i]
+                for k, v in gen_dict.items():
+                    if i < len(v):
+                        rec[k] = v[i]
                 records.append(rec)
 
     return pd.DataFrame(records)
+
 
 def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
     """Plots individual paired distributions for GT vs Gen data."""
@@ -116,8 +132,14 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
                 ks = match.iloc[0]['KS_Stat']
                 w = match.iloc[0]['Wasserstein']
                 
+                # Format with N/A when one of the distributions has 0 sequences
+                if not np.isnan(ks) and not np.isnan(w):
+                    badge_text = f"K: {ks:.2f}\nW: {w:.2f}"
+                else:
+                    badge_text = "K: N/A\nW: N/A"
+                
                 ax.text(
-                    x_idx, y_max + (y_range * 0.15), f"K: {ks:.2f}\nW: {w:.2f}",
+                    x_idx, y_max + (y_range * 0.15), badge_text,
                     ha='center', va='bottom', fontsize=10, fontweight='bold',
                     bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.3', alpha=0.9)
                 )
