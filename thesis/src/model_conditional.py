@@ -31,6 +31,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         })
         self.cfg = cfg
         self.num_workers = cfg['training'].get('num_workers', 4)
+        self.fps = 30
         
         # Normalization and representation attributes
         self.normalizer: MotionNormalizer = cfg.get('normalizer', None)
@@ -71,9 +72,26 @@ class ConditionalBaselineModel(pl.LightningModule):
             pose_dim=self.backbone.pose_dim
         )
 
-    def forward(self, x_tau_dict, tau, severity_score):
+    def _compute_prefix_speed(self, trans_prefix):
+        """Computes physical mean planar ground speed (m/s) across prefix frames."""
+        if self.normalize and self.normalizer is not None:
+            phys_trans = self.normalizer.denormalize_trans(trans_prefix)
+        else:
+            phys_trans = trans_prefix
+
+        if self.root_representation == 'velocity':
+            dx = phys_trans[:, 1:, 0]
+            dz = phys_trans[:, 1:, 2]
+        else:
+            dx = phys_trans[:, 1:, 0] - phys_trans[:, :-1, 0]
+            dz = phys_trans[:, 1:, 2] - phys_trans[:, :-1, 2]
+
+        planar_speed = torch.sqrt(dx**2 + dz**2 + 1e-8) * self.fps
+        return planar_speed.mean(dim=1, keepdim=True)  # (B, 1)
+
+    def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, prefix_speed=None):
         if self.flow_head is None:
-            return self.backbone(x_tau_dict, tau, severity_score)
+            return self.backbone(x_tau_dict, tau, severity_score, cond_mask=cond_mask, prefix_speed=prefix_speed)
         shared_latent = self.backbone(x_tau_dict, tau, severity_score)
         return self.flow_head(shared_latent)
 
@@ -92,6 +110,9 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         M_cond = batch['cond_mask']
         M_targ = ~M_cond
+
+        # Compute physical prefix speed once per batch
+        prefix_speed = self._compute_prefix_speed(trans_input[:, :self.prefix_len])
 
         x_0 = generate_x0(
             x_1, self.prefix_len, self.prior_noise_scale, 
@@ -114,46 +135,16 @@ class ConditionalBaselineModel(pl.LightningModule):
         u_true = mask(sub(x_1, x_0), M_targ)
 
         # Predict and compute loss
-        v_pred = self(x_tau, tau, severity_score)
+        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, prefix_speed=prefix_speed)
         v_pred_masked = mask(v_pred, M_targ)
 
-        # _, _, num_joints, pose_dim = v_pred['pose'].shape
         _, _, trans_dim = v_pred['trans'].shape
-        # valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
 
-        # # Switch between normal weighted MSE and KinematicWeightedPoseLoss
-        # if self.normalize:
-        #     loss_pose = self.pose_loss_scale * (
-        #         F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
-        #     )
-        # else:
         loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
-
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
 
-        # Quick sanity check
-        with torch.no_grad():
-            # magnitude similarty to rule out 0 velocity prediction
-            v_mag = torch.norm(v_pred_masked['pose'], p=2, dim=-1).mean()
-            u_mag = torch.norm(u_true['pose'], p=2, dim=-1).mean()
-            self.log("diag/v_pose_mag", v_mag, on_step=False, on_epoch=True)
-            self.log("diag/u_pose_mag", u_mag, on_step=False, on_epoch=True)
-
-            # similarity of direction of velocities to rule out vectors pointing in arbitraty directions
-            v_flat = v_pred_masked['pose'].reshape(batch_size, -1)
-            u_flat = u_true['pose'].reshape(batch_size, -1)
-            cos_sim = F.cosine_similarity(v_flat, u_flat, dim=-1).mean()
-            self.log("diag/pose_cos_sim", cos_sim, on_step=False, on_epoch=True)
-
-            # Translation diagnostics
-            v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
-            u_trans_flat = u_true['trans'].reshape(batch_size, -1)
-            
-            trans_cos_sim = F.cosine_similarity(v_trans_flat, u_trans_flat, dim=-1).mean()
-            self.log("diag/trans_cos_sim", trans_cos_sim, on_step=False, on_epoch=True)
-            self.log("diag/v_trans_mag", torch.norm(v_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
-            self.log("diag/u_trans_mag", torch.norm(u_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
+        self._log_vector_field_diagnostics(v_pred_masked, u_true)
         
         return loss_pose, loss_trans
 
@@ -167,6 +158,8 @@ class ConditionalBaselineModel(pl.LightningModule):
         M_pad = batch['pad_mask']
         M_static = M_cond | M_pad
         M_targ = ~M_static
+
+        prefix_speed = self._compute_prefix_speed(batch['trans'][:, :self.prefix_len])
 
         x_0 = generate_x0(
             x_1, self.prefix_len, self.prior_noise_scale, 
@@ -182,47 +175,16 @@ class ConditionalBaselineModel(pl.LightningModule):
         # Target Vector Field: (x_1 - x_0) * M_targ
         u_true = mask(sub(x_1, x_0), M_targ)
 
-        # Predict and compute loss
-        v_pred = self(x_tau, tau, severity_score)
+        v_pred = self(x_tau, tau, severity_score, cond_mask=M_cond, prefix_speed=prefix_speed)
         v_pred_masked = mask(v_pred, M_targ)
 
-        # _, _, num_joints, pose_dim = v_pred['pose'].shape
         _, _, trans_dim = v_pred['trans'].shape
-        # valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
 
-        # # Switch between normal weighted MSE and KinematicWeightedPoseLoss
-        # if self.normalize:
-        #     loss_pose = self.pose_loss_scale * (
-        #         F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
-        #     )
-        # else:
         loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
-
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
 
-        # Quick sanity check
-        with torch.no_grad():
-            # magnitude similarty to rule out 0 velocity prediction
-            v_mag = torch.norm(v_pred_masked['pose'], p=2, dim=-1).mean()
-            u_mag = torch.norm(u_true['pose'], p=2, dim=-1).mean()
-            self.log("diag/v_pose_mag", v_mag, on_step=False, on_epoch=True)
-            self.log("diag/u_pose_mag", u_mag, on_step=False, on_epoch=True)
-
-            # similarity of direction of velocities to rule out vectors pointing in arbitraty directions
-            v_flat = v_pred_masked['pose'].reshape(batch_size, -1)
-            u_flat = u_true['pose'].reshape(batch_size, -1)
-            cos_sim = F.cosine_similarity(v_flat, u_flat, dim=-1).mean()
-            self.log("diag/pose_cos_sim", cos_sim, on_step=False, on_epoch=True)
-
-            # Translation diagnostics
-            v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
-            u_trans_flat = u_true['trans'].reshape(batch_size, -1)
-            
-            trans_cos_sim = F.cosine_similarity(v_trans_flat, u_trans_flat, dim=-1).mean()
-            self.log("diag/trans_cos_sim", trans_cos_sim, on_step=False, on_epoch=True)
-            self.log("diag/v_trans_mag", torch.norm(v_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
-            self.log("diag/u_trans_mag", torch.norm(u_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
+        self._log_vector_field_diagnostics(v_pred_masked, u_true)
         
         return loss_pose, loss_trans
 
@@ -234,16 +196,8 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         loss_total = ((1.0 - self.alpha_trans) * loss_pose) + (self.alpha_trans * loss_trans)
 
-        # L2 Gradient Norm Tracking w.r.t. trainable params
         if self.track_branch_grads:
-            params = [p for p in self.parameters() if p.requires_grad]
-            grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
-            grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
-            grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
-            grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
-
-            self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
-            self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
+            self._log_separate_gradient_norms(loss_pose, loss_trans)
 
         current_lr = self.optimizers().param_groups[0]['lr']
         self.log("train/lr", current_lr, on_step=False, on_epoch=True)
@@ -252,19 +206,38 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("train/loss_total", loss_total, on_step=False, on_epoch=True)
         return loss_total
 
-    def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100):
+    def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100, cond_mask=None, prefix_speed=None):
         """Euler ODE Solver strictly masking velocity updates to prevent prefix drift."""
         batch_size = x_tau['pose'].shape[0]
         dt = 1.0 / num_steps
+        
+        # Track starting positions
+        p_start = x_tau['pose'].clone()
+        t_start = x_tau['trans'].clone()
+        
+        p_arc_len = torch.zeros(batch_size, device=self.device)
+        t_arc_len = torch.zeros(batch_size, device=self.device)
         
         for step in range(num_steps):
             tau = step * dt
             tau_tensor = torch.full((batch_size, 1), tau, device=self.device)
             
-            v_pred = self(x_tau, tau_tensor, severity_score)
+            v_pred = self(x_tau, tau_tensor, severity_score, cond_mask=cond_mask, prefix_speed=prefix_speed)
             v_pred_masked = mask(v_pred, M_targ)
             
-            x_tau = add(x_tau, mul(v_pred_masked, torch.tensor([dt], device=self.device)))
+            delta_x = mul(v_pred_masked, torch.tensor([dt], device=self.device))
+            x_tau = add(x_tau, delta_x)
+            
+            # Accumulate Arc lengths separately
+            p_arc_len += torch.norm(delta_x['pose'].reshape(batch_size, -1), p=2, dim=-1)
+            t_arc_len += torch.norm(delta_x['trans'].reshape(batch_size, -1), p=2, dim=-1)
+
+        # Compute Chord lengths
+        p_chord_len = torch.norm((x_tau['pose'] - p_start).reshape(batch_size, -1), p=2, dim=-1)
+        t_chord_len = torch.norm((x_tau['trans'] - t_start).reshape(batch_size, -1), p=2, dim=-1)
+        
+        self.log("diag/curv_ratio_pose", (p_arc_len / (p_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
+        self.log("diag/curv_ratio_trans", (t_arc_len / (t_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
                 
         return x_tau
 
@@ -298,6 +271,9 @@ class ConditionalBaselineModel(pl.LightningModule):
             else:
                 window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:]
             
+            # Compute physical speed for the current window's prefix
+            prefix_speed = self._compute_prefix_speed(window_trans[:, :self.prefix_len])
+
             x1_window = {'pose': window_pose, 'trans': window_trans}
             
             x0_window = generate_x0(
@@ -306,7 +282,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             )
             x_tau = add(mask(x1_window, M_cond), mask(x0_window, M_targ))
             
-            x1 = self.solve_ODE(x_tau, severity_score, M_targ, num_steps)
+            x1 = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, prefix_speed=prefix_speed)
 
             if not self.normalize and self.root_representation == 'absolute':
                 new_trans = x1['trans'][:, self.prefix_len:] + anchor_trans
@@ -341,6 +317,8 @@ class ConditionalBaselineModel(pl.LightningModule):
         M_static = M_cond | M_pad
         M_targ = ~M_static
         
+        prefix_speed = self._compute_prefix_speed(true_dict['trans'][:, :self.prefix_len])
+
         if x_0 is None:
             x_0 = generate_x0(
                 true_dict, self.prefix_len, self.prior_noise_scale, 
@@ -348,7 +326,7 @@ class ConditionalBaselineModel(pl.LightningModule):
             )
 
         x_tau = add(mask(true_dict, M_static), mask(x_0, M_targ))
-        gen_dict = self.solve_ODE(x_tau, severity_score, M_targ, num_steps)
+        gen_dict = self.solve_ODE(x_tau, severity_score, M_targ, num_steps, cond_mask=M_cond, prefix_speed=prefix_speed)
 
         gen_pose = gen_dict['pose']
         gen_trans = gen_dict['trans']
@@ -464,10 +442,10 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("val/mpjae_deg", val_mpjae_deg, on_step=False, on_epoch=True, sync_dist=True)
         self.log("val/trans_mse", val_trans_mse, on_step=False, on_epoch=True, sync_dist=True)
 
-        if self.gen_mode == 'ar_rollout':
-            gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
-            for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
-                self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
+        # Compute temporal window metrics for both AR and One-Shot
+        gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
+        for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
+            self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
             
         return val_mpjae_deg
 
@@ -511,3 +489,38 @@ class ConditionalBaselineModel(pl.LightningModule):
             ])
         )
         self.log("train/grad_norm_total", grad_norm_total, on_step=False, on_epoch=True)
+
+    def _log_vector_field_diagnostics(self, v_pred_masked, u_true):
+        """Logs vector field magnitude and directional cosine similarity diagnostics."""
+        with torch.no_grad():
+            batch_size = v_pred_masked['pose'].shape[0]
+
+            # Pose diagnostics
+            v_pose_mag = torch.norm(v_pred_masked['pose'], p=2, dim=-1).mean()
+            u_pose_mag = torch.norm(u_true['pose'], p=2, dim=-1).mean()
+            self.log("diag/v_pose_mag", v_pose_mag, on_step=False, on_epoch=True)
+            self.log("diag/u_pose_mag", u_pose_mag, on_step=False, on_epoch=True)
+
+            v_pose_flat = v_pred_masked['pose'].reshape(batch_size, -1)
+            u_pose_flat = u_true['pose'].reshape(batch_size, -1)
+            pose_cos_sim = F.cosine_similarity(v_pose_flat, u_pose_flat, dim=-1).mean()
+            self.log("diag/pose_cos_sim", pose_cos_sim, on_step=False, on_epoch=True)
+
+            # Translation diagnostics
+            v_trans_flat = v_pred_masked['trans'].reshape(batch_size, -1)
+            u_trans_flat = u_true['trans'].reshape(batch_size, -1)
+            trans_cos_sim = F.cosine_similarity(v_trans_flat, u_trans_flat, dim=-1).mean()
+            self.log("diag/trans_cos_sim", trans_cos_sim, on_step=False, on_epoch=True)
+            self.log("diag/v_trans_mag", torch.norm(v_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
+            self.log("diag/u_trans_mag", torch.norm(u_trans_flat, dim=-1).mean(), on_step=False, on_epoch=True)
+
+    def _log_separate_gradient_norms(self, loss_pose, loss_trans):
+        """Logs L2 gradient norms for pose and translation losses separately."""
+        params = [p for p in self.parameters() if p.requires_grad]
+        grads_pose = torch.autograd.grad(loss_pose, params, retain_graph=True, allow_unused=True)
+        grad_norm_pose = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_pose if g is not None))
+        grads_trans = torch.autograd.grad(loss_trans, params, retain_graph=True, allow_unused=True)
+        grad_norm_trans = torch.sqrt(sum(g.detach().norm(2)**2 for g in grads_trans if g is not None))
+
+        self.log("train/grad_norm_pose", grad_norm_pose, on_step=False, on_epoch=True)
+        self.log("train/grad_norm_trans", grad_norm_trans, on_step=False, on_epoch=True)
