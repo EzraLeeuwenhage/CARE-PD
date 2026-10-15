@@ -18,6 +18,20 @@ class DistributionComparator:
         """
         self.metrics = metrics_to_compare
 
+    def _format_results_to_dataframe(self, results):
+        rows = []
+        keys = ["overall"] + sorted([k for k in results.keys() if k != "overall"])
+        for sev in keys:
+            for metric, distances in results[sev].items():
+                rows.append({
+                    "Severity": "Overall" if sev == "overall" else f"Class {sev}",
+                    "Metric": metric,
+                    "KS_Stat": distances["KS_Stat"],
+                    "Wasserstein": distances["Wasserstein"],
+                    "Norm_Wasserstein": distances["Norm_Wasserstein"]
+                })
+        return pd.DataFrame(rows)
+
     def compute_wasserstein(self, p_samples, q_samples):
         """Computes the 1-Wasserstein distance."""
         p_samples = p_samples[~np.isnan(p_samples)]
