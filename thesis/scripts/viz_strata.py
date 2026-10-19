@@ -1,7 +1,10 @@
 """
 Visualizes 3D H36M skeletal sequences stratified by kinematic walking mode.
-Supports standard strata (Strictly_Stationary, Steady_Mobile, etc.) as well as
-audit suspect filters (suspect, Concealed_Initiation, Mid_Sequence_Freezing, etc.).
+Supports:
+  - Standard strata (Strictly_Stationary, Gait_Initiation, Steady_Mobile, etc.)
+  - Severity sub-strata (e.g., Steady_Mobile_sev_0, Steady_Mobile_sev_2)
+  - 200-frame model canvas alignment (--use-200f / --slice-200f)
+  - SMPL-to-H36M auto-conversion if SMPL NPZ is passed
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
+import torch
 
 from thesis.src.care_pd.visualize_skel_walk_func import (
     h36m_joint_paths,
@@ -34,19 +38,103 @@ AUDIT_SUBTYPES = [
 ]
 
 
-def resolve_default_paths() -> tuple[str, str, str, str]:
-    default_npz = Path("thesis/data/raw/PD-GaM/h36m/PD-GaM_h36m_rot_trans_canonical.npz")
+def resolve_default_paths() -> tuple[str, str, str, str, str]:
+    default_h36m_npz = Path("thesis/data/raw/PD-GaM/h36m/PD-GaM_h36m_rot_trans_canonical.npz")
     default_strata = Path("thesis/data/metadata/walking_strata_labels.json")
     default_labels = Path("thesis/data/metadata/pd_gam_labels.json")
     default_audit = Path("thesis/data/metadata/suspicious_steady_mobile.json")
-    return str(default_npz), str(default_strata), str(default_labels), str(default_audit)
+    default_config = Path("thesis/configs/spatiotemporal_3d.yaml")
+
+    return (
+        str(default_h36m_npz),
+        str(default_strata),
+        str(default_labels),
+        str(default_audit),
+        str(default_config),
+    )
+
+
+def resolve_matched_strata(target_query: str, available_strata: list[str]) -> tuple[list[str], int | None]:
+    """Resolves CLI string query to canonical strata and optional severity constraint."""
+    q = target_query.lower().strip()
+    sev_filter = None
+
+    # Check for inline severity specification (e.g., 'steady_mobile_sev_2' or 'sev_1')
+    if "_sev_" in q:
+        parts = q.split("_sev_")
+        q = parts[0]
+        if parts[1].isdigit():
+            sev_filter = int(parts[1])
+
+    if q == "all":
+        return available_strata, sev_filter
+
+    # 1. Exact canonical case-insensitive match
+    exact_map = {s.lower(): s for s in available_strata}
+    if q in exact_map:
+        return [exact_map[q]], sev_filter
+
+    # 2. Macro category fallback
+    if q in ["steady_mobile", "mobile", "steady"]:
+        matches = [s for s in available_strata if s == "Steady_Mobile" or s.startswith("Steady_")]
+        if matches:
+            return matches, sev_filter
+
+    # 3. Keyword / Substring match (e.g., 'initiation', 'termination', 'shuffling')
+    substr_matches = [s for s in available_strata if q in s.lower()]
+    if substr_matches:
+        return substr_matches, sev_filter
+
+    return [], sev_filter
+
+
+def convert_smpl_to_h36m(pose_seq: np.ndarray, trans_seq: np.ndarray) -> np.ndarray:
+    """Converts (T, 24, D) SMPL pose and (T, 3) translation into (T, 17, 3) H36M world skeletons."""
+    from smplx.body_models import SMPL
+    from thesis.src.utils.geometry_utils import batched_forward_to_h36m
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    smpl_model = SMPL(model_path="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl", num_betas=10).eval().to(device)
+    h36m_regressor = torch.tensor(
+        np.load("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"), dtype=torch.float32
+    ).to(device)
+
+    p_tensor = torch.tensor(pose_seq, dtype=torch.float32).unsqueeze(0)
+    t_tensor = torch.tensor(trans_seq, dtype=torch.float32).unsqueeze(0)
+
+    h36m_out = batched_forward_to_h36m([p_tensor], [t_tensor], smpl_model, h36m_regressor, device)
+    return h36m_out[0]
+
+
+def get_dataloader_200f_slice(
+    raw_seq: np.ndarray,
+    stratum: str,
+    max_len: int = 200,
+) -> tuple[np.ndarray, int, int]:
+    """Extracts the exact 200-frame slice consistent with FullSequenceSMPLDataset.
+
+    - Gait_Termination: anchors to terminal 200 frames (where stopping occurs).
+    - All other strata: anchors to entry 200 frames [0:200].
+    """
+    total_frames = raw_seq.shape[0]
+    if total_frames <= max_len:
+        return raw_seq, 0, total_frames
+
+    if stratum == "Gait_Termination":
+        start_idx = total_frames - max_len
+        end_idx = total_frames
+    else:
+        start_idx = 0
+        end_idx = max_len
+
+    return raw_seq[start_idx:end_idx], start_idx, end_idx
 
 
 def main():
-    default_npz, default_strata, default_labels, default_audit = resolve_default_paths()
+    default_npz, default_strata, default_labels, default_audit, default_config = resolve_default_paths()
 
     parser = argparse.ArgumentParser(
-        description="Visualize skeletal sequences by stratum or audit suspect classification."
+        description="Visualize skeletal sequences by stratum or severity sub-group."
     )
     parser.add_argument(
         "-s",
@@ -54,9 +142,29 @@ def main():
         type=str,
         required=True,
         help=(
-            f"Target stratum or audit category. Standard options: {VALID_STRATA}, 'all'. "
-            f"Audit options: 'suspect', {AUDIT_SUBTYPES}."
+            f"Target stratum. Standard: {VALID_STRATA}. "
+            f"Or severity query: 'steady_mobile_sev_0' to 'steady_mobile_sev_3'. Or 'all'."
         ),
+    )
+    parser.add_argument(
+        "--use-200f",
+        "--slice-200f",
+        action="store_true",
+        help="Extract the exact 200-frame model window (anchoring Gait_Termination to the tail).",
+    )
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Sequence canvas length for --use-200f (default: 200).",
+    )
+    parser.add_argument(
+        "--sev",
+        "--severity",
+        type=int,
+        default=None,
+        choices=[0, 1, 2, 3],
+        help="Filter sequences by clinical severity class (0, 1, 2, 3).",
     )
     parser.add_argument(
         "-m",
@@ -77,7 +185,7 @@ def main():
         "--npzf",
         type=str,
         default=default_npz,
-        help="Path to ground truth H36M NPZ file.",
+        help="Path to ground truth H36M or SMPL NPZ file.",
     )
     parser.add_argument(
         "-l",
@@ -109,52 +217,45 @@ def main():
     labels_path = Path(args.labels)
 
     if not npz_path.exists():
-        raise FileNotFoundError(f"H36M NPZ file not found at '{npz_path}'.")
+        raise FileNotFoundError(f"NPZ file not found at '{npz_path}'.")
 
     raw_data = np.load(npz_path, allow_pickle=True)
     fname = npz_path.name
 
-    # Load severity labels
+    # Load clinical severity labels
     key_to_severity = {}
     if labels_path.exists():
         with open(labels_path, "r") as f:
             meta = json.load(f)
             key_to_severity = meta.get("key_to_severity", meta)
 
-    target_query = args.stratum.strip().lower()
-
-    # Determine mode: Audit Inspection vs. Standard Stratum Inspection
+    target_query = args.stratum.strip()
     is_audit_mode = (
-        target_query in ["suspect", "suspects", "audit"] or
-        any(target_query == sub.lower() for sub in AUDIT_SUBTYPES)
+        target_query.lower() in ["suspect", "suspects", "audit"]
+        or any(target_query.lower() == sub.lower() for sub in AUDIT_SUBTYPES)
     )
 
     filtered_sequences = {}
 
     if is_audit_mode:
         if not audit_path.exists():
-            raise FileNotFoundError(
-                f"Audit JSON not found at '{audit_path}'. Run `python audit_strata_purity.py` first."
-            )
+            raise FileNotFoundError(f"Audit JSON not found at '{audit_path}'.")
         with open(audit_path, "r") as f:
             audit_list = json.load(f)
 
-        # Match and index suspects
         for item in audit_list:
             base_key = item["key"]
             primary_reason = item["primary_suspect_stratum"]
             all_reasons = item.get("all_suspect_reasons", [])
 
             matches = (
-                target_query in ["suspect", "suspects", "audit"] or
-                target_query == primary_reason.lower() or
-                any(target_query == r.lower() for r in all_reasons)
+                target_query.lower() in ["suspect", "suspects", "audit"]
+                or target_query.lower() == primary_reason.lower()
+                or any(target_query.lower() == r.lower() for r in all_reasons)
             )
-
             if not matches:
                 continue
 
-            # Look up sequence in NPZ
             seq_found = None
             for key_variant in [base_key, f"{base_key}_down", f"generated_walk_{base_key}"]:
                 if key_variant in raw_data:
@@ -162,31 +263,45 @@ def main():
                     break
 
             if seq_found is not None:
+                sev_val = item.get("severity", key_to_severity.get(base_key, None))
+                if args.sev is not None and sev_val != args.sev:
+                    continue
+
+                if args.use_200f:
+                    seq_found, s_idx, e_idx = get_dataloader_200f_slice(seq_found, primary_reason, args.max_len)
+                    slice_note = f"[200f Slice: frames {s_idx} -> {e_idx}]"
+                else:
+                    slice_note = "[Full Sequence]"
+
                 annotation = (
-                    f"SUSPECT: {primary_reason} | Score={item['suspicion_score']:.2f} | "
-                    f"NonMob={item['metrics']['frac_non_mobile']*100:.1f}%"
+                    f"SUSPECT: {primary_reason} | {slice_note} | "
+                    f"Score={item['suspicion_score']:.2f} | NonMob={item['metrics']['frac_non_mobile']*100:.1f}%"
                 )
-                filtered_sequences[base_key] = (seq_found, annotation, item.get("severity", key_to_severity.get(base_key, None)))
+                filtered_sequences[base_key] = (seq_found, annotation, sev_val)
 
         mode_desc = f"Audit Suspects (Filter: '{args.stratum}')"
 
     else:
-        # Standard Strata Mode
         if not strata_path.exists():
             raise FileNotFoundError(f"Strata labels JSON file not found at '{strata_path}'.")
 
         with open(strata_path, "r") as f:
             key_to_stratum: dict[str, str] = json.load(f)
 
-        strata_lookup = {s.lower(): s for s in VALID_STRATA}
-        strata_lookup["all"] = "all"
+        available_strata = sorted(list(set(key_to_stratum.values())))
+        matched_strata, inline_sev = resolve_matched_strata(target_query, available_strata)
 
-        if target_query not in strata_lookup:
-            valid_opts = ", ".join(VALID_STRATA + ["suspect"] + AUDIT_SUBTYPES)
-            raise ValueError(f"Unknown stratum or audit filter '{args.stratum}'. Valid options: {valid_opts}, or 'all'.")
+        effective_sev = args.sev if args.sev is not None else inline_sev
 
-        canonical_stratum = strata_lookup[target_query]
-        mode_desc = f"Standard Stratum: {canonical_stratum}"
+        if not matched_strata:
+            available_str_list = "\n  - " + "\n  - ".join(available_strata)
+            raise ValueError(
+                f"Could not match query '{args.stratum}' to any strata in {strata_path.name}.\n"
+                f"Available strata in file:{available_str_list}"
+            )
+
+        sev_desc = f" (Severity Class {effective_sev})" if effective_sev is not None else ""
+        mode_desc = f"Matched Strata: {', '.join(matched_strata)}{sev_desc}"
 
         for key in raw_data.files:
             if key.endswith("_trans") or key.endswith("_frame_ids"):
@@ -196,17 +311,46 @@ def main():
             base_key = base_key.replace("generated_walk_", "")
 
             stratum = key_to_stratum.get(base_key, key_to_stratum.get(key, None))
-            if stratum is None:
+            if stratum not in matched_strata:
                 continue
 
-            if canonical_stratum == "all" or stratum == canonical_stratum:
-                filtered_sequences[key] = (raw_data[key], f"Stratum: {stratum}", key_to_severity.get(base_key, None))
+            sev_val = key_to_severity.get(base_key, None)
+            if effective_sev is not None and sev_val != effective_sev:
+                continue
+
+            raw_seq = raw_data[key]
+
+            # 1. Check if SMPL (24 joints) was passed -> Convert to H36M (17 joints)
+            if raw_seq.ndim == 4 or (raw_seq.ndim == 3 and raw_seq.shape[1] in [24, 25]):
+                trans_k = f"{key}_trans"
+                trans_raw = raw_data[trans_k] if trans_k in raw_data else np.zeros((raw_seq.shape[0], 3))
+                if args.use_200f:
+                    p_slice, s_idx, e_idx = get_dataloader_200f_slice(raw_seq, stratum, args.max_len)
+                    t_slice, _, _ = get_dataloader_200f_slice(trans_raw, stratum, args.max_len)
+                    seq_h36m = convert_smpl_to_h36m(p_slice, t_slice)
+                    slice_info = f"[200f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
+                else:
+                    seq_h36m = convert_smpl_to_h36m(raw_seq, trans_raw)
+                    slice_info = "[Full Sequence]"
+            else:
+                # 2. H36M Sequence (T, 17, 3)
+                if args.use_200f:
+                    seq_h36m, s_idx, e_idx = get_dataloader_200f_slice(raw_seq, stratum, args.max_len)
+                    slice_info = f"[200f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
+                else:
+                    seq_h36m = raw_seq
+                    slice_info = "[Full Sequence]"
+
+            annotation = f"Stratum: {stratum} | {slice_info}"
+            filtered_sequences[key] = (seq_h36m, annotation, sev_val)
 
     total_seqs = len(filtered_sequences)
     print(f"\nMode: {mode_desc}")
+    print(f"Canvas Windowing: {'200-Frame Slices (--use-200f)' if args.use_200f else 'Full Raw Sequences'}")
+    print(f"Loaded Strata File: {strata_path}")
     print(f"Found {total_seqs} matching sequences in {fname}.")
     if total_seqs == 0:
-        print("No matching sequences found. Check key alignment.")
+        print("No matching sequences found. Check strata name or severity filter.")
         return
 
     keys_to_play = list(filtered_sequences.keys())
@@ -214,7 +358,7 @@ def main():
         keys_to_play = keys_to_play[:args.limit]
         print(f"Limiting playback to first {args.limit} sequences.")
 
-    # Visualization loop
+    # Playback visualization loop
     for idx, name in enumerate(keys_to_play, 1):
         seq, annotation, sev_score = filtered_sequences[name]
         num_frames = seq.shape[0]
