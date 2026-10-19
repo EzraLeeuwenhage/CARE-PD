@@ -304,7 +304,10 @@ class BaseSMPLDataset(Dataset):
             )
 
         splits_dict, self.split_stats = _SPLIT_CACHE[cache_key]
-        self.valid_keys = splits_dict[mode]
+        if mode == 'all':
+            self.valid_keys = valid_pool_keys
+        else:
+            self.valid_keys = splits_dict[mode]
 
         if self.normalize and self.normalizer is None:
             train_keys = splits_dict['train']
