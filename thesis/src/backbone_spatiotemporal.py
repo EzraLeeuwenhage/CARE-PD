@@ -6,6 +6,98 @@ import torch.nn.functional as F
 from thesis.src.model_backbones import SinusoidalEmbedding
 
 
+class PrefixFeatureExtractor(nn.Module):
+    """
+    Extracts an 18-dim shift-invariant kinematic & log-variance descriptor vector
+    strictly from the observed conditioning prefix [:prefix_len] on GPU.
+    Standardizes each feature independently across the dataset via BatchNorm1d.
+    """
+    LEG_IDXS = [1, 2, 4, 5, 7, 8]       # L/R Hip (1,2), Knee (4,5), Ankle (7,8)
+    L_LEG_IDXS = [1, 4, 7]              # Left leg joints
+    R_LEG_IDXS = [2, 5, 8]              # Right leg joints
+    UPPER_IDXS = list(range(12, 24))    # Upper body / arms / neck
+    SPINE_IDXS = [0, 3, 6]              # Pelvis and lower spine joints for sagittal lean
+    PELVIS_IDX = 0
+
+    def __init__(self, prefix_len: int = 15, eps: float = 1e-4):
+        super().__init__()
+        self.prefix_len = prefix_len
+        self.eps = eps
+        # 3 (v_mean) + 3 (v_tail) + 3 (v_surge) + 1 (v_surge_mag) + 1 (log_norm_vel_std)
+        # + 1 (log_leg_pose_std_norm) + 1 (log_pelvis_rot_std) + 1 (log_leg_to_upper_ratio)
+        # + 1 (lr_asymmetry) + 1 (spine_sagittal_lean) + 1 (log_leg_vel) + 1 (leg_vel_surge) = 18 dims
+        self.out_dim = 18
+        # BatchNorm1d standardizes each of the 18 heterogeneous features independently across the dataset
+        self.norm = nn.BatchNorm1d(self.out_dim, eps=1e-4, momentum=0.05)
+
+    def forward(self, pose: torch.Tensor, trans: torch.Tensor) -> torch.Tensor:
+        p = pose[:, :self.prefix_len].detach()   # (B, P, 24, D_pose)
+        v = trans[:, :self.prefix_len].detach()  # (B, P, 3)
+        B, P = p.shape[0], p.shape[1]
+        k = max(1, min(5, P // 3))
+
+        # 1. 3D Root Velocity & Shift-Invariant Acceleration Surge
+        v_mean = v.mean(dim=1)                                       # (B, 3)
+        v_head = v[:, :k, :].mean(dim=1)                             # (B, 3)
+        v_tail = v[:, -k:, :].mean(dim=1)                            # (B, 3)
+        v_surge = v_tail - v_head                                    # (B, 3) - shift-invariant!
+        v_surge_mag = torch.norm(v_surge, p=2, dim=-1, keepdim=True) # (B, 1) - shift-invariant!
+
+        # Log root velocity standard deviation
+        v_std = v.std(dim=1).mean(dim=-1).clamp(min=self.eps).reshape(B, 1)
+        log_norm_vel_std = torch.log(v_std) / 3.0                    # (B, 1)
+
+        # 2. Lower-Limb Locomotor Log-Variance (separates standstill from shuffling)
+        p_legs = p[:, :, self.LEG_IDXS, :]                           # (B, P, 6, D_pose)
+        leg_pose_std = p_legs.std(dim=1).mean(dim=(1, 2)).clamp(min=self.eps).reshape(B, 1)
+        log_leg_pose_std_norm = torch.log(leg_pose_std) / 3.0        # (B, 1)
+
+        # 3. Pelvic Rotational Stability
+        pelvis_rot_std = p[:, :, self.PELVIS_IDX, :].std(dim=1).mean(dim=-1).clamp(min=self.eps).reshape(B, 1)
+        log_pelvis_rot_std = torch.log(pelvis_rot_std) / 3.0         # (B, 1)
+
+        # 4. Lower vs. Upper Body Angular Velocity & Symmetric Log-Ratio
+        leg_diff = (p_legs[:, 1:] - p_legs[:, :-1]).norm(dim=-1)     # (B, P-1, 6)
+        leg_vel_mean = leg_diff.mean(dim=(1, 2)).reshape(B, 1)
+        log_leg_vel = torch.log(leg_vel_mean.clamp(min=self.eps)) / 3.0
+
+        leg_vel_surge = (
+            leg_diff[:, -k:].mean(dim=(1, 2)) - leg_diff[:, :k].mean(dim=(1, 2))
+        ).reshape(B, 1)
+
+        p_upper = p[:, :, self.UPPER_IDXS, :]
+        upper_diff = (p_upper[:, 1:] - p_upper[:, :-1]).norm(dim=-1)
+        upper_vel_mean = upper_diff.mean(dim=(1, 2)).reshape(B, 1)
+        log_upper_vel = torch.log(upper_vel_mean.clamp(min=self.eps)) / 3.0
+
+        # Bounded symmetric log-ratio: log(leg_vel / upper_vel) / 3.0
+        log_leg_to_upper_ratio = log_leg_vel - log_upper_vel         # (B, 1)
+
+        # 5. Bilateral Push-Off Asymmetry
+        p_l_leg = p[:, :, self.L_LEG_IDXS, :]
+        p_r_leg = p[:, :, self.R_LEG_IDXS, :]
+        l_vel = (p_l_leg[:, 1:] - p_l_leg[:, :-1]).norm(dim=-1).mean(dim=(1, 2)).reshape(B, 1)
+        r_vel = (p_r_leg[:, 1:] - p_r_leg[:, :-1]).norm(dim=-1).mean(dim=(1, 2)).reshape(B, 1)
+        lr_asymmetry = torch.abs(l_vel - r_vel) / (l_vel + r_vel + self.eps)
+
+        # 6. Spine / Trunk Sagittal Lean (Pitch Axis)
+        spine_sagittal_lean = p[:, :, self.SPINE_IDXS, 0].mean(dim=(1, 2)).reshape(B, 1)
+
+        raw_feats = torch.cat([
+            v_mean, v_tail, v_surge, v_surge_mag, log_norm_vel_std,
+            log_leg_pose_std_norm, log_pelvis_rot_std, log_leg_to_upper_ratio,
+            lr_asymmetry, spine_sagittal_lean, log_leg_vel, leg_vel_surge
+        ], dim=-1)  # (B, 18)
+
+        # Guard for B=1 during single-anchor evaluation if in train mode
+        if B == 1 and self.training:
+            return F.batch_norm(
+                raw_feats, self.norm.running_mean, self.norm.running_var,
+                self.norm.weight, self.norm.bias, training=False, eps=self.norm.eps
+            )
+        return self.norm(raw_feats)
+
+
 class SpatialTemporalBlock(nn.Module):
     """Factored Spatio-Temporal Transformer Block:
     1. Spatial MHSA across J=25 tokens (learns full-body posture & cross-limb coupling).
@@ -35,26 +127,24 @@ class SpatialTemporalBlock(nn.Module):
         nn.init.zeros_(self.mod_proj.weight)
         nn.init.zeros_(self.mod_proj.bias)
 
-    def forward(self, x, w, pad_mask=None):
-        # x: (B, T, J, D), w: (B, D), pad_mask: (B, T) boolean (True = padded)
+    def forward(self, x, w, key_pad_mask=None, pad_mask=None):
         B, T, J, D = x.shape
         
         mods = self.mod_proj(w).view(B, 1, 1, 6, D)
         s_spat, b_spat, s_temp, b_temp, s_ffn, b_ffn = mods.unbind(dim=3)
 
-        # Spatial MHSA (Joint Mixing within each frame: 25 x 25)
+        # 1. Spatial MHSA (Joint Mixing within each frame: 25 x 25)
         h_spat = self.norm_spatial(x) * (1.0 + s_spat) + b_spat
         h_spat = h_spat.reshape(B * T, J, D)
         spat_out, _ = self.attn_spatial(h_spat, h_spat, h_spat, need_weights=False)
         x = x + spat_out.reshape(B, T, J, D)
 
-        # Temporal MHSA (Time Mixing per joint across T frames: T x T)
+        # 2. Temporal MHSA (Time Mixing per joint across T frames: T x T)
         h_temp = self.norm_temp(x) * (1.0 + s_temp) + b_temp
         h_temp = h_temp.permute(0, 2, 1, 3).reshape(B * J, T, D)
         
         # Mask out padded frames in One-Shot mode if present
-        key_pad_mask = None
-        if pad_mask is not None and pad_mask.any():
+        if key_pad_mask is None and pad_mask is not None and pad_mask.any():
             key_pad_mask = pad_mask.unsqueeze(1).expand(B, J, T).reshape(B * J, T)
 
         temp_out, _ = self.attn_temp(
@@ -64,7 +154,7 @@ class SpatialTemporalBlock(nn.Module):
         )
         x = x + temp_out.reshape(B, J, T, D).permute(0, 2, 1, 3)
 
-        # Feed-Forward Network
+        # 3. Feed-Forward Network
         h_ffn = self.norm_ffn(x) * (1.0 + s_ffn) + b_ffn
         x = x + self.ffn(h_ffn)
         
@@ -72,20 +162,20 @@ class SpatialTemporalBlock(nn.Module):
 
 
 class SpatioTemporalBackbone(nn.Module):
-    """Minimalist Factored Spatio-Temporal Flow-Matching Backbone."""
+    """Factored Spatio-Temporal Flow-Matching Backbone with Balanced Prefix Conditioning."""
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
         self.dim = cfg['model'].get('hidden_dim', 256)
         num_heads = cfg['model'].get('num_heads', 8)
         num_layers = cfg['model'].get('num_layers', 4)
+        self.prefix_len = cfg['windowing'].get('prefix_length', 15)
 
         self.num_joints = cfg['data'].get('num_joints', 24)
         representation = cfg['data'].get('representation', '3D')
         self.pose_dim = 3 if representation == '3D' else 6
         self.total_tokens = self.num_joints + 1  # 24 Pose + 1 Translation
 
-        # Need 24 linear layers, but avoid use of nn.ModuleList with slow python for-loop
         # Per-Joint Independent Linear Projections
         self.pose_in_weight = nn.Parameter(torch.empty(self.num_joints, self.pose_dim, self.dim))
         self.pose_in_bias = nn.Parameter(torch.zeros(1, 1, self.num_joints, self.dim))
@@ -103,7 +193,7 @@ class SpatioTemporalBackbone(nn.Module):
         self.mask_emb = nn.Embedding(2, self.dim)
         nn.init.normal_(self.mask_emb.weight, mean=0.0, std=0.02)
 
-        # Global Conditioning (Flow Time tau + Discrete Severity Class)
+        # Primary Global Conditioning (Flow Time tau + Discrete Severity Class)
         time_dim = cfg['model'].get('time_embed_dim', 64)
         class_dim = cfg['model'].get('class_embed_dim', 64)
         num_classes = cfg['model'].get('num_classes', 4)
@@ -116,6 +206,27 @@ class SpatioTemporalBackbone(nn.Module):
             nn.SiLU(),
             nn.Linear(self.dim, self.dim)
         )
+        self._last_cond_stats = {}
+
+        # Balanced Prefix Kinematic Conditioning Branch
+        self.use_prefix_cond = cfg['model'].get('use_prefix_conditioning', True)
+        self.prefix_drop_prob = cfg['training'].get('prefix_cond_dropout', 0.15)
+        self.max_prefix_scale = cfg['model'].get('max_prefix_cond_scale', 0.35)
+
+        if self.use_prefix_cond:
+            prefix_emb_dim = cfg['model'].get('prefix_embed_dim', 32)
+            self.prefix_extractor = PrefixFeatureExtractor(prefix_len=self.prefix_len)
+            self.prefix_mlp = nn.Sequential(
+                nn.Linear(self.prefix_extractor.out_dim, prefix_emb_dim),
+                nn.SiLU(),
+                nn.LayerNorm(prefix_emb_dim),
+                nn.Linear(prefix_emb_dim + time_dim, self.dim),
+                nn.SiLU(),
+                nn.Linear(self.dim, self.dim),
+                nn.LayerNorm(self.dim)
+            )
+            # Learnable scalar gate initialized at 0.0 -> starts cleanly as baseline model
+            self.prefix_gate = nn.Parameter(torch.zeros(1))
 
         # Spatio-Temporal Blocks
         self.blocks = nn.ModuleList([
@@ -151,14 +262,54 @@ class SpatioTemporalBackbone(nn.Module):
             cond_mask = torch.zeros((B, T), dtype=torch.bool, device=h.device)
         h = h + self.mask_emb(cond_mask.long()).unsqueeze(2)
 
-        # Global Conditioning: tau scaled to [0, 1000] + discrete severity embedding
+        # 1. Primary Global Conditioning: tau scaled to [0, 1000] + discrete severity embedding
         c_t = self.time_embed(tau * 1000.0)
         c_s = self.class_embed(severity_score.view(-1).long())
-        w = self.cond_mlp(torch.cat([c_t, c_s], dim=-1))
+        w_base = self.cond_mlp(torch.cat([c_t, c_s], dim=-1))
 
-        # Spatio-Temporal Processing
+        # 2. Balanced Prefix Kinematic Conditioning (Gated & Bounded)
+        if self.use_prefix_cond:
+            p_feats = self.prefix_extractor(pose, trans)                     # (B, 18)
+            p_emb = self.prefix_mlp[:3](p_feats)                             # (B, prefix_emb_dim)
+            w_prefix = self.prefix_mlp[3:](torch.cat([p_emb, c_t], dim=-1)) # (B, D)
+
+            if self.training and self.prefix_drop_prob > 0.0:
+                keep_mask = (torch.rand(B, 1, device=w_base.device) >= self.prefix_drop_prob).to(w_base.dtype)
+                w_prefix = w_prefix * keep_mask
+
+            base_norm = torch.norm(w_base, p=2, dim=-1, keepdim=True).detach()
+            pref_norm = torch.norm(w_prefix, p=2, dim=-1, keepdim=True) + 1e-6
+
+            scale_factor = torch.clamp(base_norm / (pref_norm + 1e-6), max=1.0)
+            w_prefix_scaled = w_prefix * scale_factor
+
+            eff_gate = self.max_prefix_scale * torch.tanh(self.prefix_gate)
+            w_inj = eff_gate * w_prefix_scaled
+            w = w_base + w_inj
+
+            with torch.no_grad():
+                base_norm = torch.norm(w_base, p=2, dim=-1).mean() + 1e-8
+                pref_norm = torch.norm(w_prefix, p=2, dim=-1).mean()
+                inj_norm = torch.norm(w_inj, p=2, dim=-1).mean()
+                cos_sim = F.cosine_similarity(w_base, w_prefix, dim=-1).mean()
+                
+                self._last_cond_stats = {
+                    "diag/cond_prefix_gate": eff_gate.item(),
+                    "diag/cond_prefix_norm": pref_norm.item(),
+                    "diag/cond_base_norm": base_norm.item(),
+                    "diag/cond_prefix_to_base_ratio": (inj_norm / base_norm).item(),
+                    "diag/cond_cos_sim_prefix_base": cos_sim.item(),
+                }
+        else:
+            w = w_base
+
+        # Precompute padding mask once for all blocks
+        key_pad_mask = None
+        if pad_mask is not None and pad_mask.any():
+            key_pad_mask = pad_mask.unsqueeze(1).expand(B, self.total_tokens, T).reshape(B * self.total_tokens, T)
+
         for block in self.blocks:
-            h = block(h, w, pad_mask=pad_mask)
+            h = block(h, w, key_pad_mask=key_pad_mask)
 
         h = self.final_norm(h)
 
