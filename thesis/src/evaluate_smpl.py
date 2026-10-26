@@ -201,15 +201,26 @@ class SMPLEvaluator:
             "hand_smoothness_auc": hand_smoothness_auc
         }
 
-    def evaluate_from_memory(self, gt_data, gen_data, labels, compute_mpjae=True, compute_clinical=True):
+    def evaluate_from_memory(
+        self, 
+        gt_data, 
+        gen_data, 
+        labels, 
+        gen_labels=None,
+        compute_mpjae=True, 
+        compute_clinical=True
+    ):
         """Computes metrics from pose dictionaries in memory."""
+        if gen_labels is None:
+            gen_labels = labels
+
         from joblib import Parallel, delayed
 
         results = defaultdict(lambda: defaultdict(list))
         per_sequence_results = {}
         n_workers = min(self.num_workers if self.num_workers > 0 else 1, os.cpu_count() or 1)
 
-        # MPJAE
+        # MPJAE (always paired 1:1 against Ground Truth prefix label)
         if compute_mpjae:
             common_keys = [k for k in gt_data.keys() if k in gen_data and not k.endswith('_trans')]
             if len(common_keys) > 0:
@@ -239,7 +250,7 @@ class SMPLEvaluator:
                         "per_joint_mpjae": {j_name: float(per_joint_err[i]) for i, j_name in enumerate(self.JOINT_NAMES)}
                     }
 
-        # Pathology metrics
+        # Pathology clinical metrics
         if compute_clinical:
             gt_keys = [k for k in gt_data.keys() if not k.endswith('_trans')]
             gen_keys = [k for k in gen_data.keys() if not k.endswith('_trans')]
@@ -257,6 +268,7 @@ class SMPLEvaluator:
                 ("hand_smoothness_auc", "Hand_Smoothness_AUC")
             ]
 
+            # Bin GT clinical features by actual Ground Truth label
             for k, c_dict in zip(gt_keys, gt_clin):
                 sev = labels.get(k, "Unknown")
                 for field, m_name in metric_fields:
@@ -265,8 +277,9 @@ class SMPLEvaluator:
                     if sev != "Unknown":
                         results[f"Class {sev}"][f"GT_{m_name}"].append(val)
 
+            # Bin Generated clinical features by model's predicted severity (gen_labels)
             for k, c_dict in zip(gen_keys, gen_clin):
-                sev = labels.get(k, "Unknown")
+                sev = gen_labels.get(k, "Unknown")
                 for field, m_name in metric_fields:
                     val = float(c_dict[field])
                     results["Overall"][f"Gen_{m_name}"].append(val)
