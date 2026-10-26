@@ -3,7 +3,7 @@ Visualizes 3D H36M skeletal sequences stratified by kinematic walking mode.
 Supports:
   - Standard strata (Strictly_Stationary, Gait_Initiation, Steady_Mobile, etc.)
   - Severity sub-strata (e.g., Steady_Mobile_sev_0, Steady_Mobile_sev_2)
-  - 200-frame model canvas alignment (--use-200f / --slice-200f)
+  - 60-frame AR window or 200-frame One-Shot canvas alignment (--use-60f, --use-200f)
   - SMPL-to-H36M auto-conversion if SMPL NPZ is passed
 """
 
@@ -59,7 +59,6 @@ def resolve_matched_strata(target_query: str, available_strata: list[str]) -> tu
     q = target_query.lower().strip()
     sev_filter = None
 
-    # Check for inline severity specification (e.g., 'steady_mobile_sev_2' or 'sev_1')
     if "_sev_" in q:
         parts = q.split("_sev_")
         q = parts[0]
@@ -69,18 +68,15 @@ def resolve_matched_strata(target_query: str, available_strata: list[str]) -> tu
     if q == "all":
         return available_strata, sev_filter
 
-    # 1. Exact canonical case-insensitive match
     exact_map = {s.lower(): s for s in available_strata}
     if q in exact_map:
         return [exact_map[q]], sev_filter
 
-    # 2. Macro category fallback
     if q in ["steady_mobile", "mobile", "steady"]:
         matches = [s for s in available_strata if s == "Steady_Mobile" or s.startswith("Steady_")]
         if matches:
             return matches, sev_filter
 
-    # 3. Keyword / Substring match (e.g., 'initiation', 'termination', 'shuffling')
     substr_matches = [s for s in available_strata if q in s.lower()]
     if substr_matches:
         return substr_matches, sev_filter
@@ -106,15 +102,15 @@ def convert_smpl_to_h36m(pose_seq: np.ndarray, trans_seq: np.ndarray) -> np.ndar
     return h36m_out[0]
 
 
-def get_dataloader_200f_slice(
+def get_dataloader_slice(
     raw_seq: np.ndarray,
     stratum: str,
     max_len: int = 200,
 ) -> tuple[np.ndarray, int, int]:
-    """Extracts the exact 200-frame slice consistent with FullSequenceSMPLDataset.
+    """Extracts exact model window slice consistent with FullSequenceSMPLDataset / SMPLDataset.
 
-    - Gait_Termination: anchors to terminal 200 frames (where stopping occurs).
-    - All other strata: anchors to entry 200 frames [0:200].
+    - Gait_Termination: anchors to terminal max_len frames (where stopping occurs).
+    - All other strata: anchors to entry max_len frames [0:max_len].
     """
     total_frames = raw_seq.shape[0]
     if total_frames <= max_len:
@@ -147,16 +143,22 @@ def main():
         ),
     )
     parser.add_argument(
+        "--use-60f",
+        "--slice-60f",
+        action="store_true",
+        help="Extract the exact 60-frame window slice (AR window size).",
+    )
+    parser.add_argument(
         "--use-200f",
         "--slice-200f",
         action="store_true",
-        help="Extract the exact 200-frame model window (anchoring Gait_Termination to the tail).",
+        help="Extract the exact 200-frame model window (One-Shot canvas).",
     )
     parser.add_argument(
         "--max-len",
         type=int,
-        default=200,
-        help="Sequence canvas length for --use-200f (default: 200).",
+        default=None,
+        help="Custom sequence slice length (overrides --use-60f / --use-200f).",
     )
     parser.add_argument(
         "--sev",
@@ -170,8 +172,8 @@ def main():
         "-m",
         "--strata-labels",
         type=str,
-        default=default_strata,
-        help="Path to walking strata mapping JSON file.",
+        default=None,
+        help="Path to walking strata mapping JSON file (defaults to matching length labels if available).",
     )
     parser.add_argument(
         "-a",
@@ -211,8 +213,27 @@ def main():
     )
     args = parser.parse_args()
 
+    # Determine slice length
+    slice_len = None
+    if args.max_len is not None:
+        slice_len = args.max_len
+    elif args.use_60f:
+        slice_len = 60
+    elif args.use_200f:
+        slice_len = 200
+
+    use_slice = slice_len is not None
+    active_max_len = slice_len if use_slice else 200
+
+    # Auto-resolve strata labels file matching slice length if not explicitly passed
+    if args.strata_labels is not None:
+        strata_path = Path(args.strata_labels)
+    elif use_slice and Path(f"thesis/data/metadata/walking_strata_labels_{active_max_len}f.json").exists():
+        strata_path = Path(f"thesis/data/metadata/walking_strata_labels_{active_max_len}f.json")
+    else:
+        strata_path = Path(default_strata)
+
     npz_path = Path(args.npzf)
-    strata_path = Path(args.strata_labels)
     audit_path = Path(args.audit_file)
     labels_path = Path(args.labels)
 
@@ -222,7 +243,6 @@ def main():
     raw_data = np.load(npz_path, allow_pickle=True)
     fname = npz_path.name
 
-    # Load clinical severity labels
     key_to_severity = {}
     if labels_path.exists():
         with open(labels_path, "r") as f:
@@ -267,9 +287,9 @@ def main():
                 if args.sev is not None and sev_val != args.sev:
                     continue
 
-                if args.use_200f:
-                    seq_found, s_idx, e_idx = get_dataloader_200f_slice(seq_found, primary_reason, args.max_len)
-                    slice_note = f"[200f Slice: frames {s_idx} -> {e_idx}]"
+                if use_slice:
+                    seq_found, s_idx, e_idx = get_dataloader_slice(seq_found, primary_reason, active_max_len)
+                    slice_note = f"[{active_max_len}f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
                 else:
                     slice_note = "[Full Sequence]"
 
@@ -320,23 +340,21 @@ def main():
 
             raw_seq = raw_data[key]
 
-            # 1. Check if SMPL (24 joints) was passed -> Convert to H36M (17 joints)
             if raw_seq.ndim == 4 or (raw_seq.ndim == 3 and raw_seq.shape[1] in [24, 25]):
                 trans_k = f"{key}_trans"
                 trans_raw = raw_data[trans_k] if trans_k in raw_data else np.zeros((raw_seq.shape[0], 3))
-                if args.use_200f:
-                    p_slice, s_idx, e_idx = get_dataloader_200f_slice(raw_seq, stratum, args.max_len)
-                    t_slice, _, _ = get_dataloader_200f_slice(trans_raw, stratum, args.max_len)
+                if use_slice:
+                    p_slice, s_idx, e_idx = get_dataloader_slice(raw_seq, stratum, active_max_len)
+                    t_slice, _, _ = get_dataloader_slice(trans_raw, stratum, active_max_len)
                     seq_h36m = convert_smpl_to_h36m(p_slice, t_slice)
-                    slice_info = f"[200f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
+                    slice_info = f"[{active_max_len}f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
                 else:
                     seq_h36m = convert_smpl_to_h36m(raw_seq, trans_raw)
                     slice_info = "[Full Sequence]"
             else:
-                # 2. H36M Sequence (T, 17, 3)
-                if args.use_200f:
-                    seq_h36m, s_idx, e_idx = get_dataloader_200f_slice(raw_seq, stratum, args.max_len)
-                    slice_info = f"[200f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
+                if use_slice:
+                    seq_h36m, s_idx, e_idx = get_dataloader_slice(raw_seq, stratum, active_max_len)
+                    slice_info = f"[{active_max_len}f Slice: frames {s_idx:03d} -> {e_idx:03d}]"
                 else:
                     seq_h36m = raw_seq
                     slice_info = "[Full Sequence]"
@@ -346,7 +364,7 @@ def main():
 
     total_seqs = len(filtered_sequences)
     print(f"\nMode: {mode_desc}")
-    print(f"Canvas Windowing: {'200-Frame Slices (--use-200f)' if args.use_200f else 'Full Raw Sequences'}")
+    print(f"Canvas Windowing: {f'{active_max_len}-Frame Slices' if use_slice else 'Full Raw Sequences'}")
     print(f"Loaded Strata File: {strata_path}")
     print(f"Found {total_seqs} matching sequences in {fname}.")
     if total_seqs == 0:
@@ -358,7 +376,6 @@ def main():
         keys_to_play = keys_to_play[:args.limit]
         print(f"Limiting playback to first {args.limit} sequences.")
 
-    # Playback visualization loop
     for idx, name in enumerate(keys_to_play, 1):
         seq, annotation, sev_score = filtered_sequences[name]
         num_frames = seq.shape[0]
