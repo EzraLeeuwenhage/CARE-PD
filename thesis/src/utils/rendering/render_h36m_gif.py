@@ -13,7 +13,7 @@ h36m_joint_paths = [
 ]
 
 
-def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=15, elev=35, azim=110, roll=0, gen_severity=None):
+def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=15, elev=35, azim=110, roll=0, gen_severity=None, is_stratum=None):
     num_frames = min(gt_seq.shape[0], prior_seq.shape[0], gen_seq.shape[0])
     
     # Pool spatial bounds once across all frames and joints
@@ -29,8 +29,18 @@ def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=
     
     aspect_ratio = [max(x_max - x_min, 1.5), max(y_max - y_min, 2.0), max(z_max - z_min, 2.0)]
 
+    # Infer is_stratum if not explicitly passed
+    if is_stratum is None:
+        is_stratum = not isinstance(severity, (int, np.integer)) and not (isinstance(severity, str) and severity.isdigit())
+
+    if is_stratum:
+        clean_stratum = str(severity).replace('_', ' ')
+        title_text = f"Ground-truth and Synthetic Motion | Walking Stratum: {clean_stratum}"
+    else:
+        title_text = f"Ground-truth and Synthetic Motion | Severity Class: {severity}"
+
     fig = plt.figure(figsize=(12, 4), dpi=100) # reduce dpi further if necessary for speed
-    fig.suptitle(f"Ground-truth and Synthetic Motion | Severity Class: {severity}", fontsize=13, fontweight='bold')
+    fig.suptitle(title_text, fontsize=12, fontweight='bold', y=0.98)
     
     axes = [
         fig.add_subplot(131, projection='3d'),

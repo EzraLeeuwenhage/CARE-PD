@@ -207,8 +207,9 @@ if __name__ == "__main__":
             else:
                 dist_metrics[f"test_visuals/{stem}"] = wandb.Image(str(img_path))
         
-        final_step = trainer.global_step + 1 if trainer.global_step > 0 else 1
-        run.log(dist_metrics, step=final_step)
+        # explicitly tag epoch and log to wandb
+        dist_metrics["epoch"] = epochs
+        run.log(dist_metrics)
     else: 
         print("[OVERFIT MODE] Skipping Test Generation and Evaluation.")
 

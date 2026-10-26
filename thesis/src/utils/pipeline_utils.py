@@ -65,6 +65,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
     kin_plot_paths = []
 
     for sev_val, anchor_data in anchors.items():
+        is_stratum = anchor_data.get("is_stratum", not isinstance(sev_val, (int, np.integer)))
         gen = torch.Generator(device=pl_module.device).manual_seed(anchor_data["seed"])
 
         # Run inference based on generation mode and model type
@@ -97,8 +98,11 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         gt_full_trans = anchor_data["batch"]['trans'][0, :l]
 
         # Denormalize ground truth and integrate velocities to match generated physical output
-        if getattr(pl_module, 'normalize', False) and getattr(pl_module, 'normalizer', None) is not None:
+        norm_pose_enabled = getattr(pl_module, 'normalize_pose', getattr(pl_module, 'normalize', False))
+        norm_trans_enabled = getattr(pl_module, 'normalize_trans', getattr(pl_module, 'normalize', False))
+        if norm_pose_enabled and getattr(pl_module, 'normalizer', None) is not None:
             gt_full_pose = pl_module.normalizer.denormalize_pose(gt_full_pose)
+        if norm_trans_enabled and getattr(pl_module, 'normalizer', None) is not None:
             gt_full_trans = pl_module.normalizer.denormalize_trans(gt_full_trans)
 
         if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
@@ -110,7 +114,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
 
         # Render 1D Kinematic profile (GT vs Generated)
         kin_path = vis_dir / f"kinematics_1d_{sev_val}_epoch_{display_epoch}.png"
-        sev_label = f"Class {sev_val}" if isinstance(sev_val, int) else str(sev_val).capitalize()
+        sev_label = f"Stratum: {str(sev_val).replace('_', ' ')}" if is_stratum else f"Class {sev_val}"
         plot_anchor_kinematics_1d(
             gt_pose=gt_full_pose.detach().cpu().numpy(),
             gt_trans=gt_full_trans.detach().cpu().numpy(),
@@ -128,8 +132,9 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
             x0_pose = anchor_data["x_0"]['pose'][0, pl_module.prefix_len:l]
             x0_trans = anchor_data["x_0"]['trans'][0, pl_module.prefix_len:l]
 
-            if getattr(pl_module, 'normalize', False) and getattr(pl_module, 'normalizer', None) is not None:
+            if norm_pose_enabled and getattr(pl_module, 'normalizer', None) is not None:
                 x0_pose = pl_module.normalizer.denormalize_pose(x0_pose)
+            if norm_trans_enabled and getattr(pl_module, 'normalizer', None) is not None:
                 x0_trans = pl_module.normalizer.denormalize_trans(x0_trans)
 
             if getattr(pl_module, 'root_representation', 'absolute') == 'velocity':
@@ -174,13 +179,13 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         )
 
         gif_path = vis_dir / f"anchor_class_{sev_val}_epoch_{display_epoch}.gif"
-        render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val))
+        render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val, is_stratum))
 
     # Parallel CPU GIF Rendering across all anchors
     gif_workers = max(1, min(pl_module.num_workers, len(render_tasks), os.cpu_count() or 1))
     gif_paths = Parallel(n_jobs=gif_workers, backend="loky")(
         delayed(render_three_way_gif)(
-            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5]
+            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5], is_stratum=t[6]
         ) for t in render_tasks
     )
 
@@ -281,7 +286,7 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
     )
 
     # Split data into standard and stationary walking sequences
-    standard_data, stationary_data = partition_motion_data(memory_data, min_travel=min_z_travel, disp_mode="euclidean")
+    standard_data, stationary_data = partition_motion_data(memory_data, min_travel=min_z_travel, disp_mode="planar")
 
     # Eval standard sequences
     metrics_dict = evaluate_standard_track(standard_data, vis_out_dir, num_workers=num_workers)
@@ -306,7 +311,7 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
 
     return metrics_dict, vis_out_dir
 
-def partition_motion_data(memory_data, min_travel=0.5, disp_mode="euclidean"):
+def partition_motion_data(memory_data, min_travel=0.5, disp_mode="planar"):
     """Partitions memory_data into standard and stationary subsets using SMPL root translations.
     
     Computes displacement on SMPL trans to maintain exact consistency with dataloader logic.
@@ -315,7 +320,9 @@ def partition_motion_data(memory_data, min_travel=0.5, disp_mode="euclidean"):
     gen_poses = memory_data["gen_pose_dict"]
 
     def _calc_disp(trans):
-        if disp_mode == "euclidean":
+        if disp_mode == "planar":
+            return float(np.linalg.norm(trans[-1, [0, 2]] - trans[0, [0, 2]]))
+        elif disp_mode == "euclidean":
             return float(np.linalg.norm(trans[-1] - trans[0]))
         elif disp_mode == "z_axis":
             return float(abs(trans[-1, 2] - trans[0, 2]))
@@ -381,7 +388,8 @@ def evaluate_standard_track(standard_data, vis_out_dir, num_workers=4):
     _, smpl_cache_data = smpl_eval.evaluate_from_memory(
         standard_data["gt_pose_dict"], 
         standard_data["gen_pose_dict"], 
-        standard_data["gt_key_to_severity"],
+        labels=standard_data["gt_key_to_severity"],
+        gen_labels=standard_data["gen_key_to_severity"],
         compute_mpjae=False,
         compute_clinical=True
     )
@@ -401,7 +409,8 @@ def evaluate_standard_track(standard_data, vis_out_dir, num_workers=4):
     for sev_key, metrics in smpl_cache_data.get("raw_distributions", {}).items():
         c_key = "overall" if sev_key.lower() == "overall" else sev_key.replace("Class ", "")
         for display_name, gt_k, gen_k in clinical_metrics_map:
-            if gt_k in metrics and gen_k in metrics:
+            # Guard against unpredicted classes with empty arrays
+            if gt_k in metrics and gen_k in metrics and len(metrics[gt_k]) > 0 and len(metrics[gen_k]) > 0:
                 gt_comp[c_key][display_name] = np.array(metrics[gt_k])
                 gen_comp[c_key][display_name] = np.array(metrics[gen_k])
 
@@ -439,7 +448,8 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
     _, stat_smpl_cache = smpl_eval.evaluate_from_memory(
         stationary_data["gt_pose_dict"], 
         stationary_data["gen_pose_dict"], 
-        stationary_data["gt_key_to_severity"],
+        labels=stationary_data["gt_key_to_severity"],
+        gen_labels=stationary_data["gen_key_to_severity"],
         compute_mpjae=False,
         compute_clinical=True
     )

@@ -24,6 +24,20 @@ from thesis.src.utils.pipeline_utils import (
 from thesis.src.utils.visualization_utils import plot_physical_realism_tracking
 
 
+# Canonical anchor presets for cross-run deterministic evaluation comparisons
+FIXED_ANCHOR_PRESETS = {
+    0: {"key": "019__019-15-002980_wid00_1", "seed": 746},
+    1: {"key": "023__023-15-002801_wid00_1", "seed": 66},
+    2: {"key": "022__022-14-006542_wid00_0", "seed": 593},
+    3: {"key": "019__019-14-005778_wid00_1", "seed": 810},
+    "Strictly_Stationary": {"key": "019__019-14-005795_wid01_5", "seed": 110},
+    "Sustained_Shuffling": {"key": "042__042-14-006028_wid01_1", "seed": 338},
+    "Gait_Initiation":     {"key": "037__037-16-001535_wid00_2", "seed": 207},
+    "Gait_Termination":    {"key": "023__023-15-005679_wid00_3", "seed": 360},
+    "Mixed_Oscillation":   {"key": "026__026-15-004329_wid00_3", "seed": 564},
+}
+
+
 class EpochAndValPrintCallback(Callback):
     """Custom callback to print train and val metrics at specified epoch intervals."""
     def __init__(self, train_interval, val_interval):
@@ -48,7 +62,14 @@ class EpochAndValPrintCallback(Callback):
             mpjae_val = f"{mpjae.item():.2f}" if mpjae is not None else "N/A"
             trans_mse = trainer.callback_metrics.get("val/trans_mse")
             trans_mse_val = f"{trans_mse.item():.4f}" if trans_mse is not None else "N/A"
-            print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val}")
+            
+            # Extract label accuracy for Joint Model
+            label_acc = trainer.callback_metrics.get("val/label_accuracy")
+            if label_acc is not None:
+                acc_val = f"{label_acc.item() * 100.0:.2f}%"
+                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val} | Val Label Acc: {acc_val}")
+            else:
+                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val}")
 
 
 class WandBEvaluationCallback(Callback):
@@ -59,6 +80,7 @@ class WandBEvaluationCallback(Callback):
         self.eval_interval = eval_interval
         self.is_joint_model = cfg['model'].get('is_joint_model', False)
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
+        self.max_sequence_len = self.cfg['windowing']['max_sequence_len']
         self.anchors = {}
         self.min_z = cfg['windowing'].get('min_z_travel', 0.5)
         self.num_workers = cfg['training'].get('num_workers', 4)
@@ -77,8 +99,11 @@ class WandBEvaluationCallback(Callback):
         self.h36m_regressor = torch.tensor(np.load('thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'), dtype=torch.float32)
         self.smpl_evaluator = SMPLEvaluator(fps=30, num_workers=self.num_workers)
 
-        # Load walking strata mapping
-        strata_path = Path("thesis/data/metadata/walking_strata_labels.json")
+        # Load walking strata mapping for full-sequence evaluation (always 200f)
+        configured_path = Path(self.cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
+        strata_full_path = configured_path.parent / f"walking_strata_labels_{self.max_sequence_len}.json"
+        strata_path = strata_full_path if strata_full_path.exists() else configured_path
+
         self.strata_map = {}
         if strata_path.exists():
             with open(strata_path, 'r') as f:
@@ -128,7 +153,8 @@ class WandBEvaluationCallback(Callback):
                 raw_trans_seq = single_sequence['trans'][0, :l]
 
                 # Map to physical coordinates before calculating travel displacement
-                if getattr(pl_module, 'normalize', False) and pl_module.normalizer is not None:
+                norm_trans_enabled = getattr(pl_module, 'normalize_trans', getattr(pl_module, 'normalize', False))
+                if norm_trans_enabled and pl_module.normalizer is not None:
                     phys_trans = pl_module.normalizer.denormalize_trans(raw_trans_seq)
                 else:
                     phys_trans = raw_trans_seq
@@ -167,6 +193,8 @@ class WandBEvaluationCallback(Callback):
                 return k[0]
             return str(k)
 
+        use_fixed_anchors = self.cfg['training'].get('use_fixed_anchors', True)
+
         if is_overfit:
             # Overfit mode: lock anchor to available sequence of target class
             avail_mobile = [s for s in mobile_candidates[target_overfit_sev] if get_seq_key(s) not in used_keys]
@@ -186,8 +214,21 @@ class WandBEvaluationCallback(Callback):
                 targets[target_overfit_sev] = chosen
                 used_keys.add(get_seq_key(chosen))
         else:
-            # Sample 4 severity classes (0, 1, 2, 3) from Steady_Mobile stratum
+            # Lock canonical preset anchors across runs when enabled
+            if use_fixed_anchors:
+                candidates_by_key = {get_seq_key(s): s for s in all_candidates}
+                for target_k, preset in FIXED_ANCHOR_PRESETS.items():
+                    preset_k = preset["key"]
+                    if preset_k in candidates_by_key:
+                        targets[target_k] = candidates_by_key[preset_k]
+                        used_keys.add(preset_k)
+                    else:
+                        print(f"  [Warning] Fixed anchor key '{preset_k}' for target '{target_k}' not found in validation set; falling back to random sampling.")
+
+            # Sample 4 severity classes (0, 1, 2, 3) from Steady_Mobile stratum (if not already filled)
             for c in [0, 1, 2, 3]:
+                if c in targets:
+                    continue
                 avail_steady = [s for s in steady_mobile_by_class[c] if get_seq_key(s) not in used_keys]
                 avail_mobile = [s for s in mobile_candidates[c] if get_seq_key(s) not in used_keys]
                 avail_class = [s for s in candidates_by_class[c] if get_seq_key(s) not in used_keys]
@@ -215,7 +256,7 @@ class WandBEvaluationCallback(Callback):
                     targets[c] = chosen
                     used_keys.add(get_seq_key(chosen))
 
-            # Sample 5 walking strata anchors (guarded against scarce/missing classes)
+            # Sample 5 walking strata anchors (guarded against scarce/missing classes) (if not already filled)
             SCARCE_STRATA = [
                 "Strictly_Stationary", 
                 "Sustained_Shuffling", 
@@ -225,6 +266,8 @@ class WandBEvaluationCallback(Callback):
             ]
 
             for stratum_name in SCARCE_STRATA:
+                if stratum_name in targets:
+                    continue
                 avail_stratum = [s for s in candidates_by_stratum[stratum_name] if get_seq_key(s) not in used_keys]
                 
                 if avail_stratum:
@@ -259,8 +302,14 @@ class WandBEvaluationCallback(Callback):
                 for k, v in cand.items() if k not in ('displacement', 'stratum')
             }
             
-            # Generate and store a fixed random seed
-            seed = random.randint(0, 1024)
+            # Determine seed: use fixed anchor seed if enabled and defined, else random
+            if use_fixed_anchors and sev_key in FIXED_ANCHOR_PRESETS:
+                seed = FIXED_ANCHOR_PRESETS[sev_key]["seed"]
+                anchor_type_str = "Fixed Anchor"
+            else:
+                seed = random.randint(0, 1024)
+                anchor_type_str = "Random Anchor"
+
             gen = torch.Generator(device=pl_module.device).manual_seed(seed)
             
             # Pre-compute x_0 for one-shot, keep None for AR rollout
@@ -269,19 +318,24 @@ class WandBEvaluationCallback(Callback):
                 x_0 = generate_x0(
                     single_sequence, pl_module.prefix_len, pl_module.prior_noise_scale, 
                     generator=gen, use_cumsum=getattr(pl_module, 'use_cumsum_prior', False),
-                    normalize=getattr(pl_module, 'normalize', False)
+                    normalize_pose=getattr(pl_module, 'normalize_pose', getattr(pl_module, 'normalize', False)),
+                    normalize_trans=getattr(pl_module, 'normalize_trans', getattr(pl_module, 'normalize', False)),
+                    root_representation=getattr(pl_module, 'root_representation', 'velocity'),
+                    prior_type=getattr(pl_module, 'prior_type', 'standard')
                 )
                 
             y_0 = generate_label_prior(1, self.cfg['model'].get('num_classes', 4), pl_module.device, generator=gen)
 
+            is_stratum = not isinstance(sev_key, (int, np.integer))
             self.anchors[sev_key] = {
                 "batch": single_sequence,
                 "seed": seed,
                 "x_0": x_0,
-                "y_0": y_0
+                "y_0": y_0,
+                "is_stratum": is_stratum,
             }
-            label_name = f"Severity Class {sev_key} (Steady Mobile)" if isinstance(sev_key, int) else f"Stratum {sev_key}"
-            print(f"  -> Locked Random Anchor (Seed {seed}) for {label_name}")
+            label_name = f"Stratum {sev_key}" if is_stratum else f"Severity Class {sev_key} (Steady Mobile)"
+            print(f"  -> Locked {anchor_type_str} (Seed {seed}) for {label_name}")
             print(f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: {disp_val:.2f}m")
 
     def on_validation_epoch_end(self, trainer, pl_module):
@@ -488,8 +542,9 @@ class WandBEvaluationCallback(Callback):
 
         # Log visualizations to W&B 
         for p, sev in zip(gif_paths, self.anchors.keys()):
-            caption_str = f"Severity Class {sev} (Epoch {display_epoch})" if isinstance(sev, int) \
-                else f"Stratum {sev} (Epoch {display_epoch})"
+            is_stratum = self.anchors[sev].get("is_stratum", not isinstance(sev, (int, np.integer)))
+            caption_str = f"Stratum {sev} (Epoch {display_epoch})" if is_stratum \
+                else f"Severity Class {sev} (Epoch {display_epoch})"
             wandb_logs[f"eval_visuals/anchor_class_{sev}"] = wandb.Image(
                 str(p.resolve()),
                 caption=caption_str
@@ -497,8 +552,9 @@ class WandBEvaluationCallback(Callback):
 
         # Log 1D kinematic signal plots
         for p, sev in zip(kin_paths, self.anchors.keys()):
-            caption_str = f"1D Kinematics Class {sev} (Epoch {display_epoch})" if isinstance(sev, int) \
-                else f"1D Kinematics Stratum {sev} (Epoch {display_epoch})"
+            is_stratum = self.anchors[sev].get("is_stratum", not isinstance(sev, (int, np.integer)))
+            caption_str = f"1D Kinematics Stratum {sev} (Epoch {display_epoch})" if is_stratum \
+                else f"1D Kinematics Class {sev} (Epoch {display_epoch})"
             wandb_logs[f"eval_visuals/anchor_class_{sev}_kinematics"] = wandb.Image(
                 str(p.resolve()),
                 caption=caption_str
