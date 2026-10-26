@@ -288,17 +288,17 @@ class SpatioTemporalBackbone(nn.Module):
             w = w_base + w_inj
 
             with torch.no_grad():
-                base_norm = torch.norm(w_base, p=2, dim=-1).mean() + 1e-8
-                pref_norm = torch.norm(w_prefix, p=2, dim=-1).mean()
-                inj_norm = torch.norm(w_inj, p=2, dim=-1).mean()
+                b_norm = torch.norm(w_base, p=2, dim=-1).mean() + 1e-8
+                p_norm = torch.norm(w_prefix, p=2, dim=-1).mean()
+                i_norm = torch.norm(w_inj, p=2, dim=-1).mean()
                 cos_sim = F.cosine_similarity(w_base, w_prefix, dim=-1).mean()
-                
+
                 self._last_cond_stats = {
-                    "diag/cond_prefix_gate": eff_gate.item(),
-                    "diag/cond_prefix_norm": pref_norm.item(),
-                    "diag/cond_base_norm": base_norm.item(),
-                    "diag/cond_prefix_to_base_ratio": (inj_norm / base_norm).item(),
-                    "diag/cond_cos_sim_prefix_base": cos_sim.item(),
+                    "diag/cond_prefix_gate": eff_gate.detach(),
+                    "diag/cond_prefix_norm": p_norm.detach(),
+                    "diag/cond_base_norm": b_norm.detach(),
+                    "diag/cond_prefix_to_base_ratio": (i_norm / b_norm).detach(),
+                    "diag/cond_cos_sim_prefix_base": cos_sim.detach(),
                 }
         else:
             w = w_base
@@ -306,14 +306,34 @@ class SpatioTemporalBackbone(nn.Module):
         # Precompute padding mask once for all blocks
         key_pad_mask = None
         if pad_mask is not None and pad_mask.any():
-            key_pad_mask = pad_mask.unsqueeze(1).expand(B, self.total_tokens, T).reshape(B * self.total_tokens, T)
+            key_pad_mask = (
+                pad_mask.unsqueeze(1)
+                .expand(B, self.total_tokens, T)
+                .reshape(B * self.total_tokens, T)
+            )
 
         for block in self.blocks:
             h = block(h, w, key_pad_mask=key_pad_mask)
 
         h = self.final_norm(h)
 
-        out_pose = self.out_pose(h[:, :, :self.num_joints, :])
+        out_pose = self.out_pose(h[:, :, : self.num_joints, :])
         out_trans = self.out_trans(h[:, :, self.num_joints, :])
 
-        return {'pose': out_pose, 'trans': out_trans}
+        out = {"pose": out_pose, "trans": out_trans}
+
+        # Expose sequence-level latent vector for Joint Model JumpHead prediction
+        if self.cfg["model"].get("is_joint_model", False):
+            if pad_mask is not None and pad_mask.any():
+                # Shape: (B, 1) - count of valid unpadded frames
+                valid_frames = (~pad_mask).float().sum(dim=1, keepdim=True).clamp(min=1.0)
+                # Shape: (B, T, 1, 1) - broadcast over J and D
+                valid_mask = (~pad_mask).float().unsqueeze(-1).unsqueeze(-1)
+                # (B, D) / (B, 1) preserves exact 2D shape (B, D)
+                latent = (h * valid_mask).sum(dim=(1, 2)) / (valid_frames * h.shape[2])
+            else:
+                latent = h.mean(dim=(1, 2))  # Shape: (B, D)
+
+        out["latent"] = latent
+
+        return out

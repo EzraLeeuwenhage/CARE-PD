@@ -3,7 +3,11 @@ import torch
 import torch.nn as nn
 import pytorch_lightning as pl
 
-from thesis.src.generate_prior import generate_motion_prior, generate_normalized_motion_prior
+from thesis.src.generate_prior import (
+    generate_adaptive_motion_prior,
+    generate_pose_prior,
+    generate_trans_prior
+)
 
 
 # ====================
@@ -184,24 +188,53 @@ def add_noise(dict, std):
         'trans': dict['trans'] + torch.randn_like(dict['trans']) * std
     }
 
-def generate_x0(x1_dict, prefix_len, prior_noise_scale, generator=None, use_cumsum=True, normalize=False):
+def generate_x0(
+    x1_dict, 
+    prefix_len, 
+    prior_noise_scale, 
+    generator=None, 
+    use_cumsum=True, 
+    normalize=None,
+    normalize_pose=False, 
+    normalize_trans=True,
+    root_representation="velocity",
+    prior_type="adaptive"
+):
     """Generates prior trajectory bounded by the generative horizon."""
+    if normalize is not None:
+        normalize_pose = normalize
+        normalize_trans = normalize
+
     prefix_pose = x1_dict['pose'][:, :prefix_len]
     prefix_trans = x1_dict['trans'][:, :prefix_len]
     target_frames = x1_dict['pose'].shape[1] - prefix_len
 
-    if normalize:
-        priors = generate_normalized_motion_prior(
+    if prior_type == "adaptive":
+        prior_dict = generate_adaptive_motion_prior(
             prefix_pose, prefix_trans, target_frames,
-            prior_noise_scale=prior_noise_scale, generator=generator
+            prior_noise_scale=prior_noise_scale, generator=generator,
+            normalize_pose=normalize_pose, normalize_trans=normalize_trans,
+            root_representation=root_representation, use_cumsum=use_cumsum
         )
+        pose_0 = prior_dict['pose']
+        trans_0 = prior_dict['trans']
     else:
-        priors = generate_motion_prior(
-            prefix_pose, prefix_trans, target_frames,
-            prior_noise_scale=prior_noise_scale, generator=generator, use_cumsum=use_cumsum
+        pose_0 = generate_pose_prior(
+            prefix_pose, target_frames,
+            prior_noise_scale=prior_noise_scale,
+            generator=generator,
+            normalize_pose=normalize_pose
+        )
+        trans_0 = generate_trans_prior(
+            prefix_trans, target_frames,
+            prior_noise_scale=prior_noise_scale,
+            generator=generator,
+            use_cumsum=use_cumsum,
+            normalize_trans=normalize_trans,
+            root_representation=root_representation
         )
 
-    x0_pose = torch.cat([prefix_pose, priors['pose']], dim=1)
-    x0_trans = torch.cat([prefix_trans, priors['trans']], dim=1)
+    x0_pose = torch.cat([prefix_pose, pose_0], dim=1)
+    x0_trans = torch.cat([prefix_trans, trans_0], dim=1)
 
     return {'pose': x0_pose, 'trans': x0_trans}

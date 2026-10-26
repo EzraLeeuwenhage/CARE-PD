@@ -50,8 +50,9 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
         batch_gt_pose = batch['pose']
         batch_gt_trans = batch['trans']
 
-        if getattr(model, 'normalize', False) and getattr(model, 'normalizer', None) is not None:
+        if getattr(model, 'normalize_pose', getattr(model, 'normalize', False)) and getattr(model, 'normalizer', None) is not None:
             batch_gt_pose = model.normalizer.denormalize_pose(batch_gt_pose)
+        if getattr(model, 'normalize_trans', getattr(model, 'normalize', False)) and getattr(model, 'normalizer', None) is not None:
             batch_gt_trans = model.normalizer.denormalize_trans(batch_gt_trans)
 
         if getattr(model, 'root_representation', 'absolute') == 'velocity':

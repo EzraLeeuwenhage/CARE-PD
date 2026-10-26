@@ -3,6 +3,7 @@ import torch
 import torch.nn.functional as F
 
 from thesis.src.generate_prior import generate_label_prior
+from thesis.src.loss import KinematicWeightedPoseLoss
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_backbones import (
     JointBaselineBackbone,
@@ -18,12 +19,11 @@ from thesis.src.model_backbones import (
 
 
 def ctmc_jump_step(y_current, Q_pred, dt, num_classes):
-    """Simulates a CTMC jump step over time interval dt using exact holding-time probabilities.
-    
-    TODO: cite holderrieth generator matching for using he exact exponential holding-time scheduler
-    """
+    """Simulates a CTMC jump step over time interval dt using exact holding-time probabilities."""
     Q_pred = Q_pred.float()
-    
+    if Q_pred.dim() > 2:
+        Q_pred = Q_pred.view(y_current.shape[0], num_classes)
+
     # Ensure jump rates to other classes are non-negative
     # and zero out self-transition rate (diagonal of rate matrix Q)
     rates = F.relu(Q_pred)    
@@ -57,32 +57,66 @@ class JointBaselineModel(ConditionalBaselineModel):
         self.alpha_label = cfg['training'].get('alpha_label', 0.50)
         self.num_classes = cfg['model'].get('num_classes', 4)
         
-        hidden_dim = cfg['model'].get('hidden_dim', 1024)
-        class_embed_dim = cfg['model'].get('class_embed_dim', 64)
-        time_embed_dim = cfg['model'].get('time_embed_dim', 64)
+        hidden_dim = cfg['model'].get('hidden_dim', 256 if self.backbone_type == 'spatiotemporal' else 1024)
         
-        self.backbone = JointBaselineBackbone(cfg, hidden_dim, class_embed_dim, time_embed_dim)
-        self.flow_head = FlowHead(hidden_dim, self.backbone.seq_len, self.backbone.num_joints, self.backbone.pose_dim)
+        if self.backbone_type != 'spatiotemporal':
+            class_embed_dim = cfg['model'].get('class_embed_dim', 64)
+            time_embed_dim = cfg['model'].get('time_embed_dim', 64)
+            self.backbone = JointBaselineBackbone(cfg, hidden_dim, class_embed_dim, time_embed_dim)
+            self.flow_head = FlowHead(hidden_dim, self.backbone.seq_len, self.backbone.num_joints, self.backbone.pose_dim)
+            
         self.jump_head = JumpHead(hidden_dim, num_classes=self.num_classes)
 
-    def forward(self, x_tau_dict, t, y_tau):
-        shared_latent = self.backbone(x_tau_dict, t, y_tau)
-        u_theta = self.flow_head(shared_latent) 
-        Q_theta = self.jump_head(shared_latent) 
-        return u_theta, Q_theta
+        self.pose_loss_fn = KinematicWeightedPoseLoss(
+            scale_factor=self.pose_loss_scale, 
+            pose_dim=self.backbone.pose_dim
+        )
 
+    def forward(self, x_tau_dict, t, y_tau, cond_mask=None, pad_mask=None, **kwargs):
+        if self.flow_head is None:
+            # SpatioTemporalBackbone path
+            outputs = self.backbone(x_tau_dict, t, y_tau, cond_mask=cond_mask, pad_mask=pad_mask)
+            u_theta = {'pose': outputs['pose'], 'trans': outputs['trans']}
+            Q_theta = self.jump_head(outputs['latent'])
+            return u_theta, Q_theta
+        else:
+            # MLP path
+            shared_latent = self.backbone(x_tau_dict, t, y_tau)
+            u_theta = self.flow_head(shared_latent) 
+            Q_theta = self.jump_head(shared_latent) 
+            return u_theta, Q_theta
+        
     def _compute_ar_rollout_loss(self, batch):
-        x_1 = {'pose': batch['pose'], 'trans': batch['trans']}
+        if not self.normalize_trans and self.root_representation == 'absolute':
+            anchor_trans = batch['trans'][:, 0:1, :].clone()
+            anchor_trans[:, :, 1] = 0.0
+            trans_input = batch['trans'] - anchor_trans
+        else:
+            trans_input = batch['trans']
+
+        x_1 = {'pose': batch['pose'], 'trans': trans_input}
         y_target = batch['severity']
         batch_size = y_target.shape[0]
 
         M_cond = batch['cond_mask'] 
         M_targ = ~M_cond
 
-        x_0 = generate_x0(x_1, self.prefix_len, self.prior_noise_scale)
+        x_0 = generate_x0(
+            x_1, self.prefix_len, self.prior_noise_scale,
+            use_cumsum=self.use_cumsum_prior,
+            normalize_pose=self.normalize_pose, normalize_trans=self.normalize_trans,
+            root_representation=self.root_representation,
+            prior_type=self.prior_type
+        )
         tau = torch.rand(batch_size, 1, device=self.device)
-        noise_std = self.cfg['training'].get('prefix_noise_std', 0.05)
-        x_1_noisy = add_noise(x_1, noise_std)
+
+        # Adaptive prefix noise: scales with prefix std so stationary prefixes aren't turned into movers
+        pose_std = torch.clamp(x_1['pose'][:, :self.prefix_len].std(dim=1, keepdim=True), min=0.02, max=1.0)
+        trans_std = torch.clamp(x_1['trans'][:, :self.prefix_len].std(dim=1, keepdim=True), min=0.02, max=1.0)
+        x_1_noisy = {
+            'pose': x_1['pose'] + torch.randn_like(x_1['pose']) * (self.prefix_noise_std * pose_std),
+            'trans': x_1['trans'] + torch.randn_like(x_1['trans']) * (self.prefix_noise_std * trans_std),
+        }
 
         canvas_cond = mask(x_1_noisy, M_cond)
         canvas_targ = mask(add(mul(x_0, 1 - tau), mul(x_1, tau)), M_targ)
@@ -95,19 +129,23 @@ class JointBaselineModel(ConditionalBaselineModel):
         y_random = torch.randint(0, self.num_classes, (batch_size,), device=self.device)
         y_tau = torch.where(mask_jump, y_target, y_random)
         
-        v_pred, Q_pred = self(x_tau, tau, y_tau)
+        v_pred, Q_pred = self(x_tau, tau, y_tau, cond_mask=M_cond, pad_mask=None)
         v_pred_masked = mask(v_pred, M_targ)
         
-        _, _, num_joints, pose_dim = v_pred['pose'].shape
         _, _, trans_dim = v_pred['trans'].shape
-        valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
 
-        # note: loss_pose computes micro-average (per element)
-        # note: loss_label computes the macro-average (per sequence)
-        # TODO: keep in mind that this causes variability in loss magnitudes between motion and label losses
-        loss_pose = F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
+        loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
+
+        # L1 velocity magnitude consistency penalty on root translation
+        if self.mag_loss_weight > 0 and M_targ.any():
+            loss_trans = loss_trans + self.mag_loss_weight * F.l1_loss(
+                torch.norm(v_pred_masked['trans'], p=2, dim=-1)[M_targ],
+                torch.norm(u_true['trans'], p=2, dim=-1)[M_targ]
+            )
+
+        self._log_vector_field_diagnostics(v_pred_masked, u_true)
         loss_label = F.cross_entropy(Q_pred, y_target)
         
         return loss_pose, loss_trans, loss_label
@@ -122,7 +160,13 @@ class JointBaselineModel(ConditionalBaselineModel):
         M_static = M_cond | M_pad
         M_targ = ~M_static
 
-        x_0 = generate_x0(x_1, self.prefix_len, self.prior_noise_scale)
+        x_0 = generate_x0(
+            x_1, self.prefix_len, self.prior_noise_scale,
+            use_cumsum=self.use_cumsum_prior,
+            normalize_pose=self.normalize_pose, normalize_trans=self.normalize_trans,
+            root_representation=self.root_representation,
+            prior_type=self.prior_type
+        )
         tau = torch.rand(batch_size, 1, device=self.device)
 
         canvas_static = mask(x_1, M_static)
@@ -136,17 +180,23 @@ class JointBaselineModel(ConditionalBaselineModel):
         y_random = torch.randint(0, self.num_classes, (batch_size,), device=self.device)
         y_tau = torch.where(mask_jump, y_target, y_random)
 
-        v_pred, Q_pred = self(x_tau, tau, y_tau)
+        v_pred, Q_pred = self(x_tau, tau, y_tau, cond_mask=M_cond, pad_mask=M_pad)
         v_pred_masked = mask(v_pred, M_targ)
         
-        _, _, num_joints, pose_dim = v_pred['pose'].shape
         _, _, trans_dim = v_pred['trans'].shape
-        valid_pose_elements = M_targ.sum() * num_joints * pose_dim + 1e-8
         valid_trans_elements = M_targ.sum() * trans_dim + 1e-8
 
-        # see note on loss averaging in ar_rollout_loss method
-        loss_pose = F.mse_loss(v_pred_masked['pose'], u_true['pose'], reduction='sum') / valid_pose_elements
+        loss_pose = self.pose_loss_fn(v_pred_masked['pose'], u_true['pose'], M_targ)
         loss_trans = F.mse_loss(v_pred_masked['trans'], u_true['trans'], reduction='sum') / valid_trans_elements
+
+        # L1 velocity magnitude consistency penalty on root translation
+        if self.mag_loss_weight > 0 and M_targ.any():
+            loss_trans = loss_trans + self.mag_loss_weight * F.l1_loss(
+                torch.norm(v_pred_masked['trans'], p=2, dim=-1)[M_targ],
+                torch.norm(u_true['trans'], p=2, dim=-1)[M_targ]
+            )
+
+        self._log_vector_field_diagnostics(v_pred_masked, u_true)
         loss_label = F.cross_entropy(Q_pred, y_target)
 
         return loss_pose, loss_trans, loss_label
@@ -162,6 +212,11 @@ class JointBaselineModel(ConditionalBaselineModel):
         loss_motion = ((1.0 - self.alpha_trans) * loss_pose) + (self.alpha_trans * loss_trans)
         loss_total = ((1.0 - self.alpha_label) * loss_motion) + (self.alpha_label * loss_label)
 
+        if self.track_branch_grads:
+            self._log_separate_gradient_norms(loss_pose, loss_trans)
+
+        current_lr = self.optimizers().param_groups[0]['lr']
+        self.log("train/lr", current_lr, on_step=False, on_epoch=True)
         self.log("train/loss_pose", loss_pose, on_step=False, on_epoch=True)
         self.log("train/loss_trans", loss_trans, on_step=False, on_epoch=True)
         
@@ -170,22 +225,40 @@ class JointBaselineModel(ConditionalBaselineModel):
         self.log("train/loss_total", loss_total, on_step=False, on_epoch=True)
         return loss_total
 
-    def solve_ODE(self, x_tau, y_tau, M_targ, num_steps=100, sample_labels=True):
+    def solve_ODE(self, x_tau, y_tau, M_targ, num_steps=100, sample_labels=True, cond_mask=None, pad_mask=None):
         """Euler ODE Solver strictly masking velocity updates to prevent prefix drift + label sampling."""
         batch_size = x_tau['pose'].shape[0]
         dt = 1.0 / num_steps
+
+        # Track starting positions
+        p_start = x_tau['pose'].clone()
+        t_start = x_tau['trans'].clone()
+
+        p_arc_len = torch.zeros(batch_size, device=self.device)
+        t_arc_len = torch.zeros(batch_size, device=self.device)
 
         for step in range(num_steps):
             tau = step * dt
             tau_tensor = torch.full((batch_size, 1), tau, device=self.device)
             
-            u_theta, Q_theta = self(x_tau, tau_tensor, y_tau)
+            u_theta, Q_theta = self(x_tau, tau_tensor, y_tau, cond_mask=cond_mask, pad_mask=pad_mask)
             v_pred_masked = mask(u_theta, M_targ)
             
-            x_tau = add(x_tau, mul(v_pred_masked, torch.tensor([dt], device=self.device)))
+            delta_x = mul(v_pred_masked, torch.tensor([dt], device=self.device))
+            x_tau = add(x_tau, delta_x)
+
+            p_arc_len += torch.norm(delta_x['pose'].reshape(batch_size, -1), p=2, dim=-1)
+            t_arc_len += torch.norm(delta_x['trans'].reshape(batch_size, -1), p=2, dim=-1)
             
             if sample_labels:
                 y_tau = ctmc_jump_step(y_tau, Q_theta, dt, self.num_classes)
+
+        # Compute Chord lengths
+        p_chord_len = torch.norm((x_tau['pose'] - p_start).reshape(batch_size, -1), p=2, dim=-1)
+        t_chord_len = torch.norm((x_tau['trans'] - t_start).reshape(batch_size, -1), p=2, dim=-1)
+
+        self.log("diag/curv_ratio_pose", (p_arc_len / (p_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
+        self.log("diag/curv_ratio_trans", (t_arc_len / (t_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
 
         return x_tau, y_tau
 
@@ -200,7 +273,13 @@ class JointBaselineModel(ConditionalBaselineModel):
         M_targ = ~M_static
         
         if x_0 is None:
-            x_0 = generate_x0(true_dict, self.prefix_len, self.prior_noise_scale, generator=generator)
+            x_0 = generate_x0(
+                true_dict, self.prefix_len, self.prior_noise_scale, generator=generator,
+                use_cumsum=self.use_cumsum_prior,
+                normalize_pose=self.normalize_pose, normalize_trans=self.normalize_trans,
+                root_representation=self.root_representation,
+                prior_type=self.prior_type
+            )
 
         x_tau = add(mask(true_dict, M_static), mask(x_0, M_targ))
         
@@ -215,9 +294,26 @@ class JointBaselineModel(ConditionalBaselineModel):
             sample_labels = True
             y_0_prior = y_0.clone()
 
-        gen_dict, gen_labels = self.solve_ODE(x_tau, y_tau, M_targ, num_steps, sample_labels=sample_labels)
+        gen_dict, gen_labels = self.solve_ODE(
+            x_tau, y_tau, M_targ, num_steps, sample_labels=sample_labels,
+            cond_mask=M_cond, pad_mask=M_pad
+        )
         
-        return gen_dict['pose'], gen_dict['trans'], gen_labels, y_0_prior
+        gen_pose = gen_dict['pose']
+        gen_trans = gen_dict['trans']
+
+        # Denormalize features back to physical space if normalized
+        if self.normalize_pose and self.normalizer is not None:
+            gen_pose = self.normalizer.denormalize_pose(gen_pose)
+        if self.normalize_trans and self.normalizer is not None:
+            gen_trans = self.normalizer.denormalize_trans(gen_trans)
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gen_trans = torch.cumsum(gen_trans, dim=1)
+            gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
+
+        return gen_pose, gen_trans, gen_labels, y_0_prior
 
     def _run_ar_inference(self, batch, num_steps=100, force_joint_conditioning=False, y_0=None, generator=None):
         """Generates the target sequence autoregressively and solves CTMC on the first window."""
@@ -233,12 +329,6 @@ class JointBaselineModel(ConditionalBaselineModel):
         M_cond = torch.zeros((batch_size, self.AR_window_size), dtype=torch.bool, device=self.device)
         M_cond[:, :self.prefix_len] = True
         M_targ = ~M_cond
-
-        # # Calculate NFEs per window to ensure fair comparison with one-shot generation
-        # total_target_frames = max_seq_length - self.prefix_len
-        # frames_per_window = self.AR_window_size - self.prefix_len
-        # num_windows = max(1, math.ceil(total_target_frames / frames_per_window))
-        # steps_per_window = max(1, num_steps // num_windows)
 
         if force_joint_conditioning:
             current_labels = batch['severity'].clone()
@@ -256,25 +346,60 @@ class JointBaselineModel(ConditionalBaselineModel):
             window_trans = torch.zeros((batch_size, self.AR_window_size, 3), device=self.device)
 
             window_pose[:, :self.prefix_len] = gen_pose[:, -self.prefix_len:]
-            window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:]
+
+            # Anchor translation when using absolute coordinates
+            if not self.normalize_trans and self.root_representation == 'absolute':
+                anchor_trans = gen_trans[:, -self.prefix_len : -self.prefix_len + 1].clone()
+                anchor_trans[:, :, 1] = 0.0
+                window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:] - anchor_trans
+            else:
+                window_trans[:, :self.prefix_len] = gen_trans[:, -self.prefix_len:]
+
             x1_window = {'pose': window_pose, 'trans': window_trans}
             
-            x0_window = generate_x0(x1_window, self.prefix_len, self.prior_noise_scale, generator=generator)
+            x0_window = generate_x0(
+                x1_window, self.prefix_len, self.prior_noise_scale, generator=generator,
+                use_cumsum=self.use_cumsum_prior,
+                normalize_pose=self.normalize_pose, normalize_trans=self.normalize_trans,
+                root_representation=self.root_representation,
+                prior_type=self.prior_type
+            )
             x_tau = add(mask(x1_window, M_cond), mask(x0_window, M_targ))
             
-            x1, current_labels = self.solve_ODE(x_tau, current_labels, M_targ, num_steps, sample_labels=sample_labels)
+            x1, current_labels = self.solve_ODE(
+                x_tau, current_labels, M_targ, num_steps, sample_labels=sample_labels,
+                cond_mask=M_cond, pad_mask=None
+            )
             
-            # TODO: remember we have to freeze labels after the first generated window
-            # Model can only be trained to flow noise to posterior, not to flow posterior again to posterior
+            # Freeze labels after the first generated window
             sample_labels = False
 
+            if not self.normalize_trans and self.root_representation == 'absolute':
+                new_trans = x1['trans'][:, self.prefix_len:] + anchor_trans
+            else:
+                new_trans = x1['trans'][:, self.prefix_len:]
+
             gen_pose = torch.cat([gen_pose, x1['pose'][:, self.prefix_len:]], dim=1)
-            gen_trans = torch.cat([gen_trans, x1['trans'][:, self.prefix_len:]], dim=1)
+            gen_trans = torch.cat([gen_trans, new_trans], dim=1)
         
-        return gen_pose[:, :max_seq_length], gen_trans[:, :max_seq_length], current_labels, y_0_prior
+        # Denormalize features back to physical space if normalized
+        gen_pose = gen_pose[:, :max_seq_length]
+        gen_trans = gen_trans[:, :max_seq_length]
+
+        if self.normalize_pose and self.normalizer is not None:
+            gen_pose = self.normalizer.denormalize_pose(gen_pose)
+        if self.normalize_trans and self.normalizer is not None:
+            gen_trans = self.normalizer.denormalize_trans(gen_trans)
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gen_trans = torch.cumsum(gen_trans, dim=1)
+            gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
+
+        return gen_pose, gen_trans, current_labels, y_0_prior
 
     def validation_step(self, batch, batch_idx):
-        """Automated validation step for Joint Continuous Flow + CTMC."""
+        """Automated validation step for Joint Continuous Flow + CTMC comparing in physical space."""
         seq_len = batch['seq_len']
         batch_size = batch['severity'].shape[0]
         
@@ -284,15 +409,28 @@ class JointBaselineModel(ConditionalBaselineModel):
             outputs = self._run_ar_inference(batch, self.num_steps)
         gen_pose, gen_trans, gen_labels, _ = outputs
 
-        # Extract only the valid frames per sequence
+        # Denormalize batch ground truth if normalized
+        gt_pose = batch['pose']
+        gt_trans = batch['trans']
+        if self.normalize_pose and self.normalizer is not None:
+            gt_pose = self.normalizer.denormalize_pose(gt_pose)
+        if self.normalize_trans and self.normalizer is not None:
+            gt_trans = self.normalizer.denormalize_trans(gt_trans)
+
+        # Integrate velocities into global positions if using velocity representation
+        if self.root_representation == 'velocity':
+            gt_trans = torch.cumsum(gt_trans, dim=1)
+            gt_trans = gt_trans + batch['root_pos_0'].unsqueeze(1)
+
+        # Extract only the valid target frames per sequence
         gt_pose_list, gen_pose_list, gt_trans_list, gen_trans_list = [], [], [], []
         
         for i in range(batch_size):
             l = seq_len[i].item()
-            gt_pose_list.append(batch['pose'][i:i+1, :l])
-            gen_pose_list.append(gen_pose[i:i+1, :l])
-            gt_trans_list.append(batch['trans'][i:i+1, :l])
-            gen_trans_list.append(gen_trans[i:i+1, :l])
+            gt_pose_list.append(gt_pose[i:i+1, self.prefix_len:l])
+            gen_pose_list.append(gen_pose[i:i+1, self.prefix_len:l])
+            gt_trans_list.append(gt_trans[i:i+1, self.prefix_len:l])
+            gen_trans_list.append(gen_trans[i:i+1, self.prefix_len:l])
 
         # Move pose to CPU, keep trans on GPU 
         gt_pose_flat = torch.cat(gt_pose_list, dim=1).cpu()
@@ -309,7 +447,12 @@ class JointBaselineModel(ConditionalBaselineModel):
         self.log("val/trans_mse", val_trans_mse, on_step=False, on_epoch=True, sync_dist=True)
         
         # Log categorical label accuracy
-        accuracy = (gen_labels == batch['severity']).float().mean()
-        self.log("val/label_accuracy", accuracy, on_step=False, on_epoch=True, sync_dist=True)
+        accuracy = (gen_labels.to(batch['severity'].device) == batch['severity']).float().mean()
+        self.log("val/label_accuracy", accuracy, on_step=False, on_epoch=True, sync_dist=True, prog_bar=True)
+
+        # Compute temporal window metrics for both AR and One-Shot
+        gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
+        for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
+            self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
             
         return val_mpjae_deg

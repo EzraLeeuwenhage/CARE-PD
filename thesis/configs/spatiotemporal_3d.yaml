@@ -1,20 +1,25 @@
 model:
-  name: "OneShot-SpatioTemporal-3D-(factored-attention)"
+  name: "Joint-OneShot-SpatioTemporal-3D"
   generation_mode: "one_shot"         # Switch between "ar_rollout" and "one_shot"
   backbone_type: "spatiotemporal"     # Switch between "mlp" and "spatiotemporal"
-  is_joint_model: false
+  is_joint_model: true
   hidden_dim: 256
   num_heads: 8                        # 8 attention heads (d_k = 32)
   num_layers: 4                       # 4 factored Spatio-Temporal blocks
   class_embed_dim: 64                 # Learned nn.Embedding(4, 64)
   time_embed_dim: 64                  # SinusoidalEmbedding(64) with tau * 1000.0
   num_classes: 4
+  use_prefix_conditioning: true       # Injects bounded prefix kinematic descriptors into global conditioning
+  prefix_embed_dim: 32                # Intermediate bottleneck dimension for prefix features
+  max_prefix_cond_scale: 0.25         # Capped maximum scale factor for prefix conditioning residual
 
 data:
   representation: "3D"              # Switch between 6D and 3D SMPL for model input (also update smpl path)
   num_joints: 24                    # for 3D, use 24, otherwise 25 joints
   root_representation: "velocity"   # Options: "velocity" | "absolute"
-  normalize: true                   # Enables global Z-score scaling
+  normalize: true                   # Master normalization switch
+  normalize_pose: true              # Normalize pose to unit variance
+  normalize_trans: true             # Velocity in m/frame scaled to ~1.0
   smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
   patient_prefix: "all"
   severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
@@ -33,6 +38,7 @@ windowing:
 training:
   overfit_severity_class: -1    # Set to '-1' for standard training runs, or [0-3] to overfit
   overfit_seed: 42
+  use_fixed_anchors: true       # Deterministic 1:1 anchor presets across runs for visual/kinematic comparison
 
   limit_train_batches: null     # Set to a float [0, 1] to limit the fraction of training batches per epoch
   limit_val_batches: null       # Set to a float [0, 1] to limit the fraction of validation batches per epoch
@@ -46,15 +52,15 @@ training:
   wandb_group: null
 
   prefix_noise_std: 0.05        # Used for AR exposure bias mitigation
-  path_smoothing_noise: 0.0     
 
+  prior_type: "standard"        # Options: "adaptive" (damped acceleration trend) | "standard" (naive prefix mean)
   prior_noise_scale: 1.0        # Used for informed prior generation
   use_cumsum_prior: true        # Set to true to have prefix accumulate noise over time
 
-  epochs: 300
-  learning_rate: 0.0005
-  warmup_epochs: 20
-  eta_min: 0.00003
+  epochs: 700
+  learning_rate: 0.0003
+  warmup_epochs: 30
+  eta_min: 0.00005
   batch_size: 32
   shuffle: true
 
@@ -69,10 +75,12 @@ training:
   num_workers: 9
 
   track_branch_grads: false     # Set to true only during diagnostic runs to avoid 2 overhead
-  gradient_clip_val: 4.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
+  gradient_clip_val: 2.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
   alpha_trans: 0.50             # Mixing weight [0, 1] balancing translation vs. pose
-  alpha_label: 0.50             # Mixing weight [0, 1] balancing CTMC label vs. motion
-  pose_loss_scale: 1.0          
+  alpha_label: 0.05             # Mixing weight [0, 1] balancing CTMC label vs. motion
+  prefix_cond_dropout: 0.00     # Dropout probability for prefix conditioning to prevent over-reliance
+  pose_loss_scale: 1.0          # 1:1 balance between normalized pose and normalized trans
+  mag_loss_weight: 0.00         # L1 velocity magnitude penalty on root translation to prevent speed/step shrinkage
 
 sampling:
   num_steps: 20

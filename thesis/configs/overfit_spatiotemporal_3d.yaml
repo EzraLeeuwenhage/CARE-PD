@@ -14,7 +14,8 @@ data:
   representation: "3D"              
   num_joints: 24                    
   root_representation: "velocity"   
-  normalize: true                
+  normalize_pose: false
+  normalize_trans: true
   smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
   patient_prefix: "all"
   severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
@@ -42,6 +43,7 @@ training:
   prefix_noise_std: 0.00        # Disable noise to ensure exact identical inputs during overfit
   path_smoothing_noise: 0.0     
 
+  prior_type: "adaptive"        # Options: "adaptive" (damped acceleration trend) | "standard" (naive prefix mean)
   prior_noise_scale: 1.0        
   use_cumsum_prior: true        
 
@@ -66,7 +68,7 @@ training:
   gradient_clip_val: 4.0        
   alpha_trans: 0.50
   alpha_label: 0.50             
-  pose_loss_scale: 1.0          
+  pose_loss_scale: 12.0    
 
 sampling:
   num_steps: 20
