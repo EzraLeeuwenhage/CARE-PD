@@ -232,14 +232,18 @@ class BaseSMPLDataset(Dataset):
         self.mode = mode
         self.cfg = cfg
 
+        self.max_sequence_len = self.cfg['windowing']['max_sequence_len']
         self.window_size = self.cfg['windowing']['total_window_size']
         self.prefix_length = self.cfg['windowing']['prefix_length']
         self.step_size = self.cfg['windowing']['step_size']
-        self.min_z_travel = self.cfg['windowing'].get('min_z_travel', 0.0)
+        self.min_z_travel = self.cfg['windowing'].get('min_z_travel', 0.5)
         self.filter_z_travel = self.cfg['windowing'].get('filter_z_travel', False)
 
         self.root_representation = self.cfg['data'].get('root_representation', 'absolute')
-        self.normalize = self.cfg['data'].get('normalize', False)
+        default_norm = self.cfg['data'].get('normalize', False)
+        self.normalize_pose = self.cfg['data'].get('normalize_pose', default_norm)
+        self.normalize_trans = self.cfg['data'].get('normalize_trans', default_norm)
+        self.normalize = self.normalize_pose or self.normalize_trans
         self.normalizer = normalizer
 
         eval_split = self.cfg['training'].get('eval_split', 0.1)
@@ -283,10 +287,15 @@ class BaseSMPLDataset(Dataset):
             metadata = json.load(f)
             self.key_to_severity = metadata.get("key_to_severity", metadata)
 
-        strata_labels_path = self.cfg['data'].get(
-            'walking_strata_labels_path', 
-            'thesis/data/metadata/walking_strata_labels.json'
-        )
+        # Select 60f strata labels only for AR rollout training; use 200f for eval, test, and one-shot
+        gen_mode = self.cfg['model'].get('generation_mode', 'ar_rollout')
+        frame_len = self.window_size if (gen_mode == 'ar_rollout' and self.mode == 'train') else self.max_sequence_len
+
+        configured_path = Path(self.cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
+        specific_path = configured_path.parent / f"walking_strata_labels_{frame_len}f.json"
+        strata_labels_path = specific_path if specific_path.exists() else configured_path
+
+        self.strata_labels_path = str(strata_labels_path)
         with open(strata_labels_path, "r") as f:
             self.key_to_stratum = json.load(f)
 
@@ -309,7 +318,8 @@ class BaseSMPLDataset(Dataset):
         else:
             self.valid_keys = splits_dict[mode]
 
-        if self.normalize and self.normalizer is None:
+        normalize_needed = (self.normalize_pose or self.normalize_trans)
+        if normalize_needed and self.normalizer is None:
             train_keys = splits_dict['train']
             self.normalizer = MotionNormalizer.from_sequences(
                 [self.pose_data[k] for k in train_keys],
@@ -343,31 +353,86 @@ class BaseSMPLDataset(Dataset):
     def _print_split_summary(self, chunk_counts: dict[int, int], total_chunks: int, total_inspected: int):
         pids = sorted({extract_patient_id(k) for k in self.valid_keys})
         sev_seq_counts = defaultdict(int)
-        strata_counts = defaultdict(int)
+        strata_seq_counts = defaultdict(int)
 
         for k in self.valid_keys:
             base_k = normalize_clip_key(k)
             sev = self.key_to_severity.get(base_k, 0)
             stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
             sev_seq_counts[sev] += 1
-            strata_counts[stratum] += 1
+            strata_seq_counts[stratum] += 1
 
         dataset_type = "Windowed Chunks" if isinstance(self, SMPLDataset) else "Full Sequences / Padded"
-        print(f"{self.mode.upper()} SET ({dataset_type}) [Representation: {self.root_representation.upper()}, Normalized: {self.normalize}]")
-        print(f" Patients: {len(pids)} | Sequences: {len(self.valid_keys):,} | Samples/Epoch: {total_chunks:,}")
-        print("-" * 65)
-        print(f" {'Severity':<10} | {'Sequences in Split':<24} | {'Samples/Epoch':<12}")
-        print("-" * 65)
-        for sev in [0, 1, 2, 3]:
-            s_cnt = sev_seq_counts.get(sev, 0)
-            c_cnt = chunk_counts.get(sev, 0)
-            print(f"  Class {sev:<4} | {s_cnt:<24} | {c_cnt:>10,}")
-        print("-" * 65)
-        print(" Walking Strata in Split:")
-        for s_name in ["Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling", "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"]:
-            count = strata_counts.get(s_name, 0)
-            print(f"  * {s_name:<22}: {count:>4} seqs")
-        print("-" * 65)
+        strata_file_name = Path(getattr(self, 'strata_labels_path', 'default')).name
+        total_unique_seqs = max(len(self.valid_keys), 1)
+
+        # Track final oversampled counts per severity and per stratum
+        sample_strata_counts = defaultdict(int)
+        sample_sev_counts = defaultdict(int)
+        if hasattr(self, 'window_indices') and self.window_indices:
+            for item in self.window_indices:
+                base_k = normalize_clip_key(item[0])
+                st = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                sev = self.key_to_severity.get(base_k, 0)
+                sample_strata_counts[st] += 1
+                sample_sev_counts[sev] += 1
+
+        has_oversampling = (self.mode == 'train' and total_chunks != total_unique_seqs)
+
+        print("\n" + "=" * 80)
+        print(f"{self.mode.upper()} SET ({dataset_type})")
+        print(f" Patients: {len(pids):<3} | Unique Seqs: {total_unique_seqs:<5} | Samples/Epoch: {total_chunks:<5} | Metadata: {strata_file_name}")
+        print(f" Representation: {self.root_representation.upper()} | Normalized Pose: {self.normalize_pose} | Normalized Trans: {self.normalize_trans}")
+        print("=" * 80)
+
+        # severity classes
+        print(" SEVERITY CLASSES:")
+        if has_oversampling:
+            print(f" {'Severity':<10} | {'Raw Sequences':<20} | {'Training Samples/Epoch':<24} | {'Factor'}")
+            print(" " + "-" * 72)
+            for sev in [0, 1, 2, 3]:
+                raw_c = sev_seq_counts.get(sev, 0)
+                raw_pct = (raw_c / total_unique_seqs) * 100
+                smp_c = sample_sev_counts.get(sev, 0)
+                smp_pct = (smp_c / max(total_chunks, 1)) * 100
+                mult = (smp_c / raw_c) if raw_c > 0 else 0.0
+                print(f"  Class {sev:<4} | {raw_c:>5} seqs ({raw_pct:>5.1f}%)   | {smp_c:>6} samples ({smp_pct:>5.1f}%)    |  {mult:>4.1f}x")
+        else:
+            print(f" {'Severity':<10} | {'Unique Sequences':<24}")
+            print(" " + "-" * 42)
+            for sev in [0, 1, 2, 3]:
+                raw_c = sev_seq_counts.get(sev, 0)
+                raw_pct = (raw_c / total_unique_seqs) * 100
+                print(f"  Class {sev:<4} | {raw_c:>5} seqs ({raw_pct:>5.1f}%)")
+
+        print("-" * 80)
+
+        # walking strata
+        all_strata = [
+            "Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling",
+            "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"
+        ]
+
+        print(" WALKING STRATA:")
+        if has_oversampling:
+            print(f" {'Walking Stratum':<22} | {'Raw Sequences':<20} | {'Training Samples/Epoch':<24} | {'Factor'}")
+            print(" " + "-" * 78)
+            for s_name in all_strata:
+                raw_c = strata_seq_counts.get(s_name, 0)
+                raw_pct = (raw_c / total_unique_seqs) * 100
+                smp_c = sample_strata_counts.get(s_name, 0)
+                smp_pct = (smp_c / max(total_chunks, 1)) * 100
+                mult = (smp_c / raw_c) if raw_c > 0 else 0.0
+                print(f"  * {s_name:<20}: {raw_c:>4} seqs ({raw_pct:>5.1f}%)   | {smp_c:>5} samples ({smp_pct:>5.1f}%)     |  {mult:>4.1f}x")
+        else:
+            print(f" {'Walking Stratum':<22} | {'Unique Sequences':<24}")
+            print(" " + "-" * 50)
+            for s_name in all_strata:
+                raw_c = strata_seq_counts.get(s_name, 0)
+                raw_pct = (raw_c / total_unique_seqs) * 100
+                print(f"  * {s_name:<20}: {raw_c:>4} seqs ({raw_pct:>5.1f}%)")
+
+        print("-" * 80)
         if self.discarded_no_travel:
             print(f"  * Excluded {len(self.discarded_no_travel)} sequence(s) from pool (Z-travel < {self.min_z_travel}m).")
         if self.discarded_keys:
@@ -402,6 +467,43 @@ class SMPLDataset(BaseSMPLDataset):
                     self.window_indices.append((key, start_idx))
                     chunk_counts[sev] += 1
 
+        # Stratified oversampling during training to boost rare walking strata presence
+        if self.mode == 'train':
+            STRATA_OVERSAMPLE_WEIGHTS_60F = {
+                "Strictly_Stationary": 5,
+                "Sustained_Shuffling": 4,
+                "Gait_Termination":    2,
+                "Mixed_Oscillation":   1,
+                "Gait_Initiation":     1,
+                "Steady_Mobile":       1,
+            }
+
+            expanded_indices = []
+            for item in self.window_indices:
+                key = item[0]
+                base_k = normalize_clip_key(key)
+                stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                sev = self.key_to_severity.get(base_k, 0)
+
+                mult = STRATA_OVERSAMPLE_WEIGHTS_60F.get(stratum, 1)
+
+                # Extra gradient boost for scarce high-severity classes within Steady_Mobile
+                if stratum == "Steady_Mobile":
+                    if sev == 3:
+                        mult = max(mult, 5)
+                    elif sev == 2:
+                        mult = max(mult, 2)
+
+                for _ in range(mult):
+                    expanded_indices.append(item)
+                
+                # Keep summary printout counts accurate
+                if mult > 1:
+                    chunk_counts[sev] += (mult - 1)
+                    total_chunks_inspected += (mult - 1)
+
+            self.window_indices = expanded_indices
+
         self._print_split_summary(chunk_counts, len(self.window_indices), total_chunks_inspected)
 
     def __len__(self) -> int:
@@ -414,8 +516,9 @@ class SMPLDataset(BaseSMPLDataset):
         pose_window = self.pose_data[key][start_idx:end_idx]
         trans_window = self.trans_feature_data[key][start_idx:end_idx]
 
-        if self.normalize:
+        if self.normalize_pose and self.normalizer is not None:
             pose_window = self.normalizer.normalize_pose(pose_window)
+        if self.normalize_trans and self.normalizer is not None:
             trans_window = self.normalizer.normalize_trans(trans_window)
 
         cond_mask = np.zeros(self.window_size, dtype=bool)
@@ -466,6 +569,42 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
         if self.mode != 'train':
             self.window_indices.sort(key=lambda item: self.pose_data[item[0]].shape[0])
 
+        # Stratified oversampling during training to boost rare walking strata presence
+        if self.mode == 'train':
+            STRATA_OVERSAMPLE_WEIGHTS_200F = {
+                "Strictly_Stationary": 5,
+                "Sustained_Shuffling": 5,
+                "Gait_Termination":    3,
+                "Mixed_Oscillation":   1,
+                "Gait_Initiation":     1,
+                "Steady_Mobile":       1,
+            }
+
+            expanded_indices = []
+            for item in self.window_indices:
+                key = item[0]
+                base_k = normalize_clip_key(key)
+                stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                sev = self.key_to_severity.get(base_k, 0)
+
+                mult = STRATA_OVERSAMPLE_WEIGHTS_200F.get(stratum, 1)
+
+                # Extra gradient boost for scarce high-severity classes within Steady_Mobile
+                if stratum == "Steady_Mobile":
+                    if sev == 3:
+                        mult = max(mult, 5)
+                    elif sev == 2:
+                        mult = max(mult, 2)
+
+                for _ in range(mult):
+                    expanded_indices.append(item)
+                
+                # Keep summary printout counts accurate
+                if mult > 1:
+                    chunk_counts[sev] += (mult - 1)
+
+            self.window_indices = expanded_indices
+
         self._print_split_summary(chunk_counts, len(self.window_indices), len(self.valid_keys))
 
     def __len__(self) -> int:
@@ -481,8 +620,9 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
         T = pose.shape[0]
         pad_len = self.max_len - T
 
-        if self.normalize:
+        if self.normalize_pose and self.normalizer is not None:
             pose = self.normalizer.normalize_pose(pose)
+        if self.normalize_trans and self.normalizer is not None:
             trans = self.normalizer.normalize_trans(trans)
 
         if pad_len > 0:
@@ -622,10 +762,14 @@ class OverfitWrapper(Dataset):
 
 def get_dataloader(cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None) -> DataLoader:
     """Entry point factory creating train, eval, and test DataLoaders."""
-    normalize_enabled = cfg['data'].get('normalize', False)
+    normalize_enabled = (
+        cfg['data'].get('normalize', False) or 
+        cfg['data'].get('normalize_pose', False) or 
+        cfg['data'].get('normalize_trans', False)
+    )
     if normalize_enabled and mode != 'train' and normalizer is None:
         raise ValueError(
-            f"Cannot initialize dataloader in '{mode}' mode with normalize=True without an existing normalizer. "
+            f"Cannot initialize dataloader in '{mode}' mode with normalization enabled without an existing normalizer. "
             "Pass `normalizer=train_loader.dataset.normalizer`."
         )
 
