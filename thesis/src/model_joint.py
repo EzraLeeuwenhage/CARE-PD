@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 from thesis.src.generate_prior import generate_label_prior
 from thesis.src.loss import KinematicWeightedPoseLoss
+from thesis.src.utils.pipeline_utils import compute_label_diagnostics
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_backbones import (
     JointBaselineBackbone,
@@ -18,35 +19,26 @@ from thesis.src.model_backbones import (
 )
 
 
-def ctmc_jump_step(y_current, Q_pred, dt, num_classes):
-    """Simulates a CTMC jump step over time interval dt using exact holding-time probabilities."""
-    Q_pred = Q_pred.float()
-    if Q_pred.dim() > 2:
-        Q_pred = Q_pred.view(y_current.shape[0], num_classes)
+def ctmc_jump_step(y_current, logits, tau, dt, num_classes):
+    """Simulates one CTMC step of the mixture-path jump process over [tau, tau + dt).
 
-    # Ensure jump rates to other classes are non-negative
-    # and zero out self-transition rate (diagonal of rate matrix Q)
-    rates = F.relu(Q_pred)    
-    mask = F.one_hot(y_current, num_classes=num_classes).bool()
-    rates[mask] = 0.0
-    
-    # Total exit rate: lambda_i = sum_{j != i} Q_ij
-    exit_rates = rates.sum(dim=-1, keepdim=True)
-    
-    # Exact continuous-time probabilities over interval dt
-    stay_prob = torch.exp(-exit_rates * dt)
-    jump_prob = 1.0 - stay_prob
-    
-    # Distribute jump probability across candidate states proportional to their rates
-    jump_distribution = rates / (exit_rates + 1e-8)
-    probs = jump_prob * jump_distribution
-    
-    # Insert self-transition probability along the diagonal
-    probs[mask] = stay_prob.squeeze(-1)
-    
-    # Normalize to guard against floating-point rounding errors
-    probs = probs / probs.sum(dim=-1, keepdim=True)
-    return torch.multinomial(probs, num_samples=1).squeeze(-1)
+    The jump head is trained with cross-entropy, so softmax(logits) estimates the posterior
+    p_{1|t}(z | x_tau). For the mixture path with kappa_tau = tau, the marginal generator is
+    Q(j; y) = kappa_dot / (1 - kappa) * p_{1|t}(j | x_tau) = p_{1|t}(j | x_tau) / (1 - tau)  (j != y).
+    Equivalently: sample z ~ p_{1|t} and jump to z with probability
+    (kappa_{tau+dt} - kappa_tau) / (1 - kappa_tau) = dt / (1 - tau).
+    """
+    logits = logits.float()
+    if logits.dim() > 2:
+        logits = logits.view(y_current.shape[0], num_classes)
+
+    posterior = F.softmax(logits, dim=-1)
+    z = torch.multinomial(posterior, num_samples=1).squeeze(-1)
+
+    # Exact for the conditional mixture path; reaches 1 on the final step so y_1 ~ p_{1|t}
+    jump_prob = min(1.0, dt / max(1.0 - tau, 1e-8))
+    do_jump = torch.rand(y_current.shape[0], device=y_current.device) < jump_prob
+    return torch.where(do_jump, z, y_current)
 
 
 class JointBaselineModel(ConditionalBaselineModel):
@@ -226,7 +218,11 @@ class JointBaselineModel(ConditionalBaselineModel):
         return loss_total
 
     def solve_ODE(self, x_tau, y_tau, M_targ, num_steps=100, sample_labels=True, cond_mask=None, pad_mask=None):
-        """Euler ODE Solver strictly masking velocity updates to prevent prefix drift + label sampling."""
+        """Euler ODE Solver strictly masking velocity updates to prevent prefix drift + label sampling.
+
+        Returns (x_1, y_1, label_probs), where label_probs is the jump-head softmax posterior averaged
+        over all integration steps (soft score for ROC AUC), or None when labels are not sampled.
+        """
         batch_size = x_tau['pose'].shape[0]
         dt = 1.0 / num_steps
 
@@ -236,6 +232,7 @@ class JointBaselineModel(ConditionalBaselineModel):
 
         p_arc_len = torch.zeros(batch_size, device=self.device)
         t_arc_len = torch.zeros(batch_size, device=self.device)
+        label_prob_sum = torch.zeros(batch_size, self.num_classes, device=self.device) if sample_labels else None
 
         for step in range(num_steps):
             tau = step * dt
@@ -251,7 +248,8 @@ class JointBaselineModel(ConditionalBaselineModel):
             t_arc_len += torch.norm(delta_x['trans'].reshape(batch_size, -1), p=2, dim=-1)
             
             if sample_labels:
-                y_tau = ctmc_jump_step(y_tau, Q_theta, dt, self.num_classes)
+                label_prob_sum += F.softmax(Q_theta.float().view(batch_size, self.num_classes), dim=-1)
+                y_tau = ctmc_jump_step(y_tau, Q_theta, tau, dt, self.num_classes)
 
         # Compute Chord lengths
         p_chord_len = torch.norm((x_tau['pose'] - p_start).reshape(batch_size, -1), p=2, dim=-1)
@@ -260,7 +258,8 @@ class JointBaselineModel(ConditionalBaselineModel):
         self.log("diag/curv_ratio_pose", (p_arc_len / (p_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
         self.log("diag/curv_ratio_trans", (t_arc_len / (t_chord_len + 1e-8)).mean(), on_step=False, on_epoch=True)
 
-        return x_tau, y_tau
+        label_probs = label_prob_sum / num_steps if sample_labels else None
+        return x_tau, y_tau, label_probs
 
     def _run_oneshot_inference(self, batch, num_steps=100, force_joint_conditioning=False, x_0=None, y_0=None, generator=None):
         """Generates the target sequence and discrete labels globally in a single pass."""
@@ -294,7 +293,7 @@ class JointBaselineModel(ConditionalBaselineModel):
             sample_labels = True
             y_0_prior = y_0.clone()
 
-        gen_dict, gen_labels = self.solve_ODE(
+        gen_dict, gen_labels, label_probs = self.solve_ODE(
             x_tau, y_tau, M_targ, num_steps, sample_labels=sample_labels,
             cond_mask=M_cond, pad_mask=M_pad
         )
@@ -313,7 +312,7 @@ class JointBaselineModel(ConditionalBaselineModel):
             gen_trans = torch.cumsum(gen_trans, dim=1)
             gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
 
-        return gen_pose, gen_trans, gen_labels, y_0_prior
+        return gen_pose, gen_trans, gen_labels, y_0_prior, label_probs
 
     def _run_ar_inference(self, batch, num_steps=100, force_joint_conditioning=False, y_0=None, generator=None):
         """Generates the target sequence autoregressively and solves CTMC on the first window."""
@@ -340,7 +339,8 @@ class JointBaselineModel(ConditionalBaselineModel):
             current_labels = y_0.clone()
             sample_labels = True
             y_0_prior = y_0.clone()
-        
+        label_probs = None
+
         while gen_pose.shape[1] < max_seq_length:
             window_pose = torch.zeros((batch_size, self.AR_window_size, num_joints, pose_dim), device=self.device)
             window_trans = torch.zeros((batch_size, self.AR_window_size, 3), device=self.device)
@@ -366,12 +366,14 @@ class JointBaselineModel(ConditionalBaselineModel):
             )
             x_tau = add(mask(x1_window, M_cond), mask(x0_window, M_targ))
             
-            x1, current_labels = self.solve_ODE(
+            x1, current_labels, window_label_probs = self.solve_ODE(
                 x_tau, current_labels, M_targ, num_steps, sample_labels=sample_labels,
                 cond_mask=M_cond, pad_mask=None
             )
-            
-            # Freeze labels after the first generated window
+
+            # Freeze labels (and their soft scores) after the first generated window
+            if sample_labels:
+                label_probs = window_label_probs
             sample_labels = False
 
             if not self.normalize_trans and self.root_representation == 'absolute':
@@ -396,7 +398,7 @@ class JointBaselineModel(ConditionalBaselineModel):
             gen_trans = torch.cumsum(gen_trans, dim=1)
             gen_trans = gen_trans + batch['root_pos_0'].unsqueeze(1)
 
-        return gen_pose, gen_trans, current_labels, y_0_prior
+        return gen_pose, gen_trans, current_labels, y_0_prior, label_probs
 
     def validation_step(self, batch, batch_idx):
         """Automated validation step for Joint Continuous Flow + CTMC comparing in physical space."""
@@ -407,7 +409,7 @@ class JointBaselineModel(ConditionalBaselineModel):
             outputs = self._run_oneshot_inference(batch, self.num_steps)
         elif self.gen_mode == 'ar_rollout':
             outputs = self._run_ar_inference(batch, self.num_steps)
-        gen_pose, gen_trans, gen_labels, _ = outputs
+        gen_pose, gen_trans, gen_labels, _, label_probs = outputs
 
         # Denormalize batch ground truth if normalized
         gt_pose = batch['pose']
@@ -450,9 +452,39 @@ class JointBaselineModel(ConditionalBaselineModel):
         accuracy = (gen_labels.to(batch['severity'].device) == batch['severity']).float().mean()
         self.log("val/label_accuracy", accuracy, on_step=False, on_epoch=True, sync_dist=True, prog_bar=True)
 
+        # Buffer labels and soft scores for epoch-level ROC AUC / confusion diagnostics
+        self._val_label_buffer["y_true"].append(batch['severity'].cpu())
+        self._val_label_buffer["y_pred"].append(gen_labels.cpu())
+        if label_probs is not None:
+            self._val_label_buffer["y_prob"].append(label_probs.cpu())
+
         # Compute temporal window metrics for both AR and One-Shot
         gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
         for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
             self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
-            
+
         return val_mpjae_deg
+
+    def on_validation_epoch_start(self):
+        self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
+
+    def on_validation_epoch_end(self):
+        """Logs epoch-level label diagnostics (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN)."""
+        buf = getattr(self, "_val_label_buffer", None)
+        if not buf or not buf["y_true"]:
+            return
+
+        y_true = torch.cat(buf["y_true"]).numpy()
+        y_pred = torch.cat(buf["y_pred"]).numpy()
+        y_prob = torch.cat(buf["y_prob"]).numpy() if len(buf["y_prob"]) == len(buf["y_true"]) else None
+        self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
+
+        diagnostics = compute_label_diagnostics(y_true, y_pred, y_prob, num_classes=self.num_classes, prefix="val_labels")
+        for k, v in diagnostics.items():
+            self.log(k, float(v), on_step=False, on_epoch=True)
+
+        if not self.trainer.sanity_checking:
+            fmt = lambda k: f"{diagnostics[k]:.3f}" if k in diagnostics else "N/A"
+            print(f"Epoch {self.current_epoch + 1:03d} | Val Labels | Bal Acc: {fmt('val_labels/balanced_accuracy')} | "
+                  f"Macro F1: {fmt('val_labels/macro_f1')} | Macro AUC: {fmt('val_labels/macro_roc_auc')} | "
+                  f"QWK: {fmt('val_labels/quadratic_kappa')}")
