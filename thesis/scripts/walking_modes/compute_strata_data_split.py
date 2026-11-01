@@ -37,7 +37,8 @@ ALL_STRATA = [
     "Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling",
     "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"
 ]
-SPLIT_CANDIDATES = [(0.2, 0.1), (0.15, 0.15), (0.2, 0.2), (0.15, 0.25)]
+SPLIT_CANDIDATES = [(0.1, 0.2), (0.2, 0.2), (0.15, 0.15)]
+SHARED_EVAL_SEVERITIES = (3,)  # test sequences of these classes are also copied into eval
 
 
 def load_metadata():
@@ -77,7 +78,8 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
     for eval_split, test_split in SPLIT_CANDIDATES:
         with contextlib.redirect_stdout(io.StringIO()):
             split_keys, stats = compute_patient_stratified_splits(
-                keys, key_to_stratum, key_to_sev, eval_split=eval_split, test_split=test_split, seed=seed
+                keys, key_to_stratum, key_to_sev, eval_split=eval_split, test_split=test_split, seed=seed,
+                eval_shared_severities=SHARED_EVAL_SEVERITIES,
             )
         print(f"\n eval={eval_split:.2f} test={test_split:.2f} (train={1 - eval_split - test_split:.2f})")
         for s_name in ["train", "eval", "test"]:
@@ -91,7 +93,7 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
     print()
 
 
-def verify_dataset_splits(cfg):
+def verify_dataset_splits(cfg, key_to_sev):
     """Instantiates the real datasets for each generation mode and checks cross-split patient leakage."""
     print("=" * 100)
     print(f"DATASET LEAKAGE CHECK (eval_split={cfg['training'].get('eval_split')}, test_split={cfg['training'].get('test_split')})")
@@ -109,11 +111,27 @@ def verify_dataset_splits(cfg):
                 if mode == "train":
                     train_strata_file = Path(ds.strata_labels_path).name
 
-        verify_no_patient_leakage(split_keys)
+        # Strict check; the only allowed eval/test overlap is the declared shared-severity test sequences
+        shared_sevs = tuple(cfg['training'].get('eval_shared_test_severities', []))
+        overlap = set(split_keys['eval']) & set(split_keys['test'])
+        expected_overlap = {
+            k for k in split_keys['test'] if key_to_sev.get(normalize_clip_key(k), 0) in shared_sevs
+        }
+        assert overlap == expected_overlap, "Eval/test overlap differs from the declared shared severities"
+        verify_no_patient_leakage({
+            'train': split_keys['train'],
+            'eval': [k for k in split_keys['eval'] if k not in overlap],
+            'test': split_keys['test'],
+        })
+        assert not ({extract_patient_id(k) for k in overlap} & {extract_patient_id(k) for k in split_keys['train']})
+
         pids = {m: sorted({extract_patient_id(k) for k in ks}) for m, ks in split_keys.items()}
-        print(f" [{gen_mode}] train strata labels: {train_strata_file} -> no patient leakage")
+        print(f" [{gen_mode}] train strata labels: {train_strata_file} -> no patient leakage "
+              f"({len(overlap)} shared severity-{list(shared_sevs)} test sequences in eval)")
         for m in ["train", "eval", "test"]:
-            print(f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs: {', '.join(pids[m])}")
+            sev_c = Counter(key_to_sev.get(normalize_clip_key(k), 0) for k in split_keys[m])
+            sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
+            print(f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs | sev {sev_str} | {', '.join(pids[m])}")
     print()
 
 
@@ -123,7 +141,7 @@ def main():
 
     print_patient_table(keys, key_to_stratum, key_to_sev)
     simulate_split_candidates(keys, key_to_stratum, key_to_sev)
-    verify_dataset_splits(load_config(config_path))
+    verify_dataset_splits(load_config(config_path), key_to_sev)
 
 
 if __name__ == "__main__":

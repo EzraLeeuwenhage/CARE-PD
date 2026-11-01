@@ -23,6 +23,7 @@ from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_joint import JointBaselineModel
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.sample import generate_trajectories
+from thesis.src.utils.selection_metrics import SelectionMetricTracker
 from thesis.src.utils.pipeline_utils import (
     load_config, format_and_convert, evaluate_and_plot_distributions
 )
@@ -99,13 +100,14 @@ if __name__ == "__main__":
     print_callback = EpochAndValPrintCallback(train_interval=log_interval, val_interval=val_interval)
     wandb_eval_callback = WandBEvaluationCallback(cfg=cfg, eval_interval=wandb_val_interval)
     
+    # Checkpoint selection: macro-averaged standardized W1 over severity classes 0-2 (lower is better)
     checkpoint_callback = ModelCheckpoint(
-        monitor="val/mpjae_deg", 
-        mode="min", 
+        monitor="val_dist/norm_w1_macro",
+        mode="min",
         save_top_k=1,
         save_last=True,
         dirpath=str(out_dir_path / "checkpoints"),
-        filename="best-{epoch:02d}-{val_mpjae_deg:.2f}",
+        filename="best-{epoch:02d}",
         auto_insert_metric_name=False
     )
 
@@ -193,6 +195,15 @@ if __name__ == "__main__":
 
         if is_joint_model:
             dist_metrics["test_metrics/label_accuracy"] = test_label_acc
+
+        # Same selection metric (W1 macro over classes 0-2) + class-3 normalized energy distance / noise floor as on eval
+        tracker = SelectionMetricTracker(min_travel=min_z_travel)
+        tracker.add_data_dict(synthetic_data, is_joint_model)
+        test_dist = tracker.compute(prefix="test_dist")
+        dist_metrics.update(test_dist)
+        print("\n[Test Distribution Distances]")
+        for k, v in test_dist.items():
+            print(f"  {k}: {v:.4f}")
 
         # Subdivide test visuals
         for img_path in vis_dir.glob("*.png"):

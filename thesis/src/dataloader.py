@@ -87,6 +87,30 @@ class MotionNormalizer:
         return (trans * self.trans_std) + self.trans_mean
 
 
+def share_severity_sequences_with_eval(
+    split_keys: dict[str, list[str]],
+    key_to_severity: dict[str, int],
+    severities: tuple[int, ...],
+) -> dict[str, list[str]]:
+    """Copies test sequences of the given severity classes into eval (the only allowed eval/test overlap).
+
+    Intended for classes held by too few patients to split (class 3), which are excluded from checkpoint
+    selection and only monitored on eval. Train stays fully disjoint from eval/test.
+    """
+    shared = [k for k in split_keys['test'] if key_to_severity.get(normalize_clip_key(k), 0) in severities]
+    shared_set = set(shared)
+    split_keys = {**split_keys, 'eval': sorted(set(split_keys['eval']) | shared_set)}
+
+    train_pids = {extract_patient_id(k) for k in split_keys['train']}
+    leaked = {extract_patient_id(k) for k in split_keys['eval']} & train_pids
+    if leaked:
+        raise RuntimeError(f"[DataLoader] Patient leakage between 'train' and 'eval': {sorted(leaked)}")
+    overlap = set(split_keys['eval']) & set(split_keys['test'])
+    if overlap != shared_set:
+        raise RuntimeError("[DataLoader] Eval/test overlap contains sequences outside the declared shared severities.")
+    return split_keys
+
+
 def verify_no_patient_leakage(split_keys: dict[str, list[str]], expected_keys: list[str] | None = None) -> None:
     """Raises if any patient (or sequence) appears in more than one split, or if sequences were lost."""
     split_pids = {s: {extract_patient_id(k) for k in keys} for s, keys in split_keys.items()}
@@ -108,14 +132,17 @@ def compute_patient_stratified_splits(
     all_keys: list[str],
     key_to_stratum: dict[str, str],
     key_to_severity: dict[str, int],
-    eval_split: float = 0.2,
+    eval_split: float = 0.1,
     test_split: float = 0.2,
     seed: int = 42,
+    eval_shared_severities: tuple[int, ...] = (),
 ) -> tuple[dict[str, list[str]], dict[str, dict]]:
     """Generates a zero-leakage, subject-exclusive dataset split ensuring walking strata and severity coverage.
 
     Coverage items (strata + severity classes) are assigned rarest-first in split priority order
     train -> test -> eval, so items held by only 2 patients (e.g. severity 3) land in train and test.
+    `eval_shared_severities` additionally copies the test sequences of those classes into eval (see
+    share_severity_sequences_with_eval); everything else stays patient-disjoint.
     """
     patient_to_keys = defaultdict(list)
     patient_strata = defaultdict(set)
@@ -231,15 +258,27 @@ def compute_patient_stratified_splits(
 
     verify_no_patient_leakage(split_keys, expected_keys=all_keys)
 
+    n_shared = 0
+    if eval_shared_severities:
+        split_keys = share_severity_sequences_with_eval(split_keys, key_to_severity, tuple(eval_shared_severities))
+        n_shared = len(set(split_keys['eval']) & set(split_keys['test']))
+
     split_sevs = {
-        s: sorted({sev for p in split_patients[s] for sev in patient_sevs[p]})
+        s: sorted({key_to_severity.get(normalize_clip_key(k), 0) for k in split_keys[s]})
         for s in ['train', 'eval', 'test']
     }
+    # Patients that are in eval only through shared test sequences (their other sequences stay in test)
+    split_strata = {
+        s: sorted({key_to_stratum.get(normalize_clip_key(k), "Steady_Mobile") for k in split_keys[s]})
+        for s in ['train', 'eval', 'test']
+    }
+    shared_pids = sorted({extract_patient_id(k) for k in split_keys['eval']} - split_patients['eval'])
     stats = {
         split_name: {
             "patients": sorted(split_patients[split_name]),
+            "shared_patients": shared_pids if split_name == 'eval' else [],
             "num_seqs": len(split_keys[split_name]),
-            "strata_covered": sorted(split_strata_covered[split_name]),
+            "strata_covered": split_strata[split_name],
             "severities_covered": split_sevs[split_name],
         }
         for split_name in ['train', 'eval', 'test']
@@ -253,15 +292,23 @@ def compute_patient_stratified_splits(
     print("-" * 104)
     for s_name in ['train', 'eval', 'test']:
         p_list = stats[s_name]["patients"]
-        p_cnt = len(p_list)
+        shared_list = stats[s_name]["shared_patients"]
+        # '+N*' / 'ID*' mark patients present in eval only via shared test sequences (see footnote)
+        p_cnt = f"{len(p_list)} (+{len(shared_list)}*)" if shared_list else str(len(p_list))
         s_cnt = stats[s_name]["num_seqs"]
         pct = (s_cnt / max(total_seqs, 1)) * 100
         strata_cnt = len(stats[s_name]["strata_covered"])
         sev_str = ",".join(str(c) for c in stats[s_name]["severities_covered"])
-        p_str = ", ".join(p_list[:6]) + ("..." if len(p_list) > 6 else "")
+        id_list = p_list + [f"{p}*" for p in shared_list]
+        p_str = ", ".join(id_list[:6]) + ("..." if len(id_list) > 6 else "")
         print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / 6 present  | {sev_str:<13} | {p_str}")
     print("=" * 104)
-    print("  * Patient leakage check passed: train / eval / test patient sets are disjoint.\n")
+    if n_shared:
+        print(f"  * Patient leakage check passed: train is disjoint from eval/test. '*' marks test patients whose "
+              f"{n_shared} severity-{list(eval_shared_severities)} sequences are also in eval (monitoring only, not used "
+              f"for checkpoint selection); their other sequences are test-only.\n")
+    else:
+        print("  * Patient leakage check passed: train / eval / test patient sets are disjoint.\n")
 
     return split_keys, stats
 
@@ -287,9 +334,10 @@ class BaseSMPLDataset(Dataset):
         self.normalize = self.normalize_pose or self.normalize_trans
         self.normalizer = normalizer
 
-        eval_split = self.cfg['training'].get('eval_split', 0.2)
+        eval_split = self.cfg['training'].get('eval_split', 0.1)
         test_split = self.cfg['training'].get('test_split', 0.2)
         split_seed = self.cfg['training'].get('split_seed', 42)
+        eval_shared_severities = tuple(self.cfg['training'].get('eval_shared_test_severities', []))
 
         smpl_path = self.cfg['data']['smpl_path']
         raw_data = load_cached_raw_data(smpl_path)
@@ -352,7 +400,8 @@ class BaseSMPLDataset(Dataset):
 
         valid_pool_keys, self.discarded_keys, self.discarded_no_travel = self._filter_valid_sequences(all_keys)
 
-        cache_key = (str(smpl_path), str(split_strata_path), eval_split, test_split, split_seed, tuple(sorted(valid_pool_keys)))
+        cache_key = (str(smpl_path), str(split_strata_path), eval_split, test_split, split_seed,
+                     eval_shared_severities, tuple(sorted(valid_pool_keys)))
         if cache_key not in _SPLIT_CACHE:
             _SPLIT_CACHE[cache_key] = compute_patient_stratified_splits(
                 all_keys=valid_pool_keys,
@@ -361,6 +410,7 @@ class BaseSMPLDataset(Dataset):
                 eval_split=eval_split,
                 test_split=test_split,
                 seed=split_seed,
+                eval_shared_severities=eval_shared_severities,
             )
 
         splits_dict, self.split_stats = _SPLIT_CACHE[cache_key]

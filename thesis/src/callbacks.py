@@ -21,20 +21,21 @@ from thesis.src.utils.pipeline_utils import (
     evaluate_and_plot_distributions, 
     render_anchor_gifs,
 )
-from thesis.src.utils.visualization_utils import plot_physical_realism_tracking
+from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
+from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 
 # Canonical anchor presets for cross-run deterministic evaluation comparisons
 FIXED_ANCHOR_PRESETS = {
-    0: {"key": "019__019-15-002980_wid00_1", "seed": 746},
-    1: {"key": "023__023-15-002801_wid00_1", "seed": 66},
-    2: {"key": "022__022-14-006542_wid00_0", "seed": 593},
+    0: {"key": "008__008-13-006320_wid00_1", "seed": 746},
+    1: {"key": "008__008-14-004930_wid00_0", "seed": 66},
+    2: {"key": "008__008-13-006310_wid00_1", "seed": 593},
     3: {"key": "019__019-14-005778_wid00_1", "seed": 810},
     "Strictly_Stationary": {"key": "019__019-14-005795_wid01_5", "seed": 110},
-    "Sustained_Shuffling": {"key": "042__042-14-006028_wid01_1", "seed": 338},
-    "Gait_Initiation":     {"key": "037__037-16-001535_wid00_2", "seed": 207},
-    "Gait_Termination":    {"key": "023__023-15-005679_wid00_3", "seed": 360},
-    "Mixed_Oscillation":   {"key": "026__026-15-004329_wid00_3", "seed": 564},
+    "Sustained_Shuffling": {"key": "057__057-15-000940_wid00_1", "seed": 338},
+    "Gait_Initiation":     {"key": "008__008-13-006310_wid00_0", "seed": 207},
+    "Gait_Termination":    {"key": "008__008-14-003944_wid00_0", "seed": 360},
+    "Mixed_Oscillation":   {"key": "008__008-14-005931_wid00_3", "seed": 564},
 }
 
 
@@ -55,21 +56,26 @@ class EpochAndValPrintCallback(Callback):
             current_lr = trainer.optimizers[0].param_groups[0]['lr']
             print(f"Epoch {epoch:03d} | Train Loss: {loss_val} | LR: {current_lr:.2e}")
 
-    def on_validation_epoch_end(self, trainer, pl_module):
+    def on_validation_end(self, trainer, pl_module):
+        # on_validation_end (not on_validation_epoch_end): the model logs val_dist/* in its own
+        # on_validation_epoch_end hook, which runs after the callbacks' hook of the same name
         epoch = trainer.current_epoch + 1
         if epoch % self.val_interval == 0:
-            mpjae = trainer.callback_metrics.get("val/mpjae_deg")
+            mpjae =trainer.callback_metrics.get("val/mpjae_deg")
             mpjae_val = f"{mpjae.item():.2f}" if mpjae is not None else "N/A"
             trans_mse = trainer.callback_metrics.get("val/trans_mse")
             trans_mse_val = f"{trans_mse.item():.4f}" if trans_mse is not None else "N/A"
             
+            w1_macro = trainer.callback_metrics.get("val_dist/norm_w1_macro")
+            w1_str = f" | Val W1 (cls 0-2): {w1_macro.item():.3f}" if w1_macro is not None else ""
+
             # Extract label accuracy for Joint Model
             label_acc = trainer.callback_metrics.get("val/label_accuracy")
             if label_acc is not None:
                 acc_val = f"{label_acc.item() * 100.0:.2f}%"
-                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val} | Val Label Acc: {acc_val}")
+                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg{w1_str} | Val Trans MSE: {trans_mse_val} | Val Label Acc: {acc_val}")
             else:
-                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg | Val Trans MSE: {trans_mse_val}")
+                print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg{w1_str} | Val Trans MSE: {trans_mse_val}")
 
 
 class WandBEvaluationCallback(Callback):
@@ -90,7 +96,12 @@ class WandBEvaluationCallback(Callback):
         self.floating_gt_hist = []
         self.foot_disp_gen_hist = []
         self.foot_disp_gt_hist = []
-        
+
+        # Stationary normalized energy distance history (tracked against its noise floor)
+        self.stat_epochs = []
+        self.stat_energy_hist = []
+        self.stat_floor_hist = []
+
         self.cache_dir = Path(cfg['paths']['output_dir']) / "wandb_eval_cache"
         self.vis_dir = self.cache_dir / "visualizations"
         self.vis_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +109,7 @@ class WandBEvaluationCallback(Callback):
         self.smpl_model = SMPL(model_path='thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl', num_betas=10).eval()
         self.h36m_regressor = torch.tensor(np.load('thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'), dtype=torch.float32)
         self.smpl_evaluator = SMPLEvaluator(fps=30, num_workers=self.num_workers)
+        self.selection_tracker = SelectionMetricTracker(min_travel=self.min_z)
 
         # Load walking strata mapping for full-sequence evaluation (always 200f)
         configured_path = Path(self.cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
@@ -504,12 +516,29 @@ class WandBEvaluationCallback(Callback):
                 self.foot_disp_gt_hist, self.foot_disp_gen_hist, self.vis_dir
             )
 
+            # Same macro W1 (classes 0-2) + class-3 normalized energy distance as the checkpoint selection metric
+            self.selection_tracker.reset()
+            self.selection_tracker.add_data_dict(data_dict, self.is_joint_model)
+            dist_metrics.update(self.selection_tracker.compute(prefix="eval_dist"))
+
             # Keep tracking plot in memory while removing raw scalar physical_realism uploads
             dist_metrics_filtered = {k: v for k, v in dist_metrics.items() if not k.startswith("physical_realism/")}
             wandb_logs.update(dist_metrics_filtered)
 
+            # No stationary generated data at the untrained baseline -> nothing to track yet
+            stat_tracking_path = None
+            if "eval_stationary/Mean_Norm_Energy_Distance" in dist_metrics:
+                self.stat_epochs.append(display_epoch)
+                self.stat_energy_hist.append(dist_metrics["eval_stationary/Mean_Norm_Energy_Distance"])
+                self.stat_floor_hist.append(dist_metrics["eval_stationary/Norm_Energy_Noise_Floor"])
+                stat_tracking_path = plot_stationary_norm_energy_tracking(
+                    self.stat_epochs, self.stat_energy_hist, self.stat_floor_hist, self.vis_dir
+                )
+
             if wandb.run is not None:
                 wandb_logs["eval_physical_realism/physical_realism_tracking"] = wandb.Image(str(tracking_path))
+                if stat_tracking_path is not None:
+                    wandb_logs["eval_stationary/norm_energy_distance_tracking"] = wandb.Image(str(stat_tracking_path))
                 for img_path in vis_dir.glob("*.png"):
                     stem = img_path.stem
                     if "stationary" in stem:

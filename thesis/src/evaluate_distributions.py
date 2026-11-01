@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from pathlib import Path
-from scipy.stats import ks_2samp, wasserstein_distance
+from scipy.stats import energy_distance, ks_2samp, wasserstein_distance
 import seaborn as sns
 from matplotlib.colors import ListedColormap, BoundaryNorm
 
@@ -53,6 +53,41 @@ class DistributionComparator:
         w_dist = float(wasserstein_distance(p_clean, q_clean))
         std_gt = float(np.std(p_clean))
         return w_dist / (std_gt + 1e-6) if std_gt > 1e-6 else 0.0
+
+    def compute_standardized_energy(self, p_samples, q_samples, scale=None):
+        """Computes the normalized energy distance: energy distance divided by the GT standard deviation (p = GT).
+
+        In 1-D this is sqrt(2) times the Cramer distance (integrated squared CDF gap).
+        """
+        p_clean = p_samples[~np.isnan(p_samples)]
+        q_clean = q_samples[~np.isnan(q_samples)]
+
+        if len(p_clean) == 0 or len(q_clean) == 0:
+            return np.nan
+
+        scale = float(np.std(p_clean)) if scale is None else scale
+        if scale <= 1e-6:
+            return np.nan
+        return float(energy_distance(p_clean, q_clean)) / scale
+
+    def compute_energy_noise_floor(self, p_samples, n_splits=100, seed=0):
+        """Energy distance between random halves of the GT samples, normalized by the full-GT std.
+
+        Reference for how small the distance can get at this sample size: a generated sample that is
+        indistinguishable from GT scores about this value.
+        """
+        p_clean = p_samples[~np.isnan(p_samples)]
+        if len(p_clean) < 4:
+            return np.nan
+
+        scale = float(np.std(p_clean))
+        rng = np.random.default_rng(seed)
+        half = len(p_clean) // 2
+        floors = []
+        for _ in range(n_splits):
+            perm = rng.permutation(len(p_clean))
+            floors.append(self.compute_standardized_energy(p_clean[perm[:half]], p_clean[perm[half:]], scale=scale))
+        return float(np.nanmean(floors)) if not np.isnan(floors).all() else np.nan
 
     def compute_ks(self, p_samples, q_samples):
         """Computes the Kolmogorov-Smirnov statistic."""

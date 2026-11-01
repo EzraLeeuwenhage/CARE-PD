@@ -19,6 +19,7 @@ from thesis.src.model_backbones import (
     add_noise
 )
 from thesis.src.backbone_spatiotemporal import SpatioTemporalBackbone
+from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 
 class ConditionalBaselineModel(pl.LightningModule):
@@ -70,6 +71,9 @@ class ConditionalBaselineModel(pl.LightningModule):
             self.flow_head = FlowHead(hidden_dim, self.backbone.seq_len, self.backbone.num_joints, self.backbone.pose_dim)
 
         self.evaluator = SMPLEvaluator(num_workers=self.num_workers)
+
+        # Checkpoint selection: macro W1 over classes 0-2 (H36M + SMPL features) + class-3 normalized energy distance monitor
+        self.selection_tracker = SelectionMetricTracker(min_travel=cfg['windowing'].get('min_z_travel', 0.5))
 
         self.pose_loss_fn = KinematicWeightedPoseLoss(
             scale_factor=self.pose_loss_scale, 
@@ -452,12 +456,34 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.log("val/mpjae_deg", val_mpjae_deg, on_step=False, on_epoch=True, sync_dist=True)
         self.log("val/trans_mse", val_trans_mse, on_step=False, on_epoch=True, sync_dist=True)
 
+        # Conditional model: generated label equals the conditioning label
+        self._track_distribution_batch(batch, gt_pose, gen_pose, gt_trans, gen_trans, batch['severity'])
+
         # Compute temporal window metrics for both AR and One-Shot
         gt_batch = {'pose': gt_pose, 'trans': gt_trans, 'seq_len': seq_len}
         for k, v in self._compute_window_ar_metrics(gt_batch, gen_pose, gen_trans).items():
             self.log(k, v, on_step=False, on_epoch=True, sync_dist=True)
-            
+
         return val_mpjae_deg
+
+    def _track_distribution_batch(self, batch, gt_pose, gen_pose, gt_trans, gen_trans, gen_sev):
+        if self.trainer.sanity_checking:
+            return
+        self.selection_tracker.add_batch(
+            gt_pose, gen_pose, gt_trans, gen_trans, batch['seq_len'], batch['severity'], gen_sev,
+            keys=batch.get('key'),
+        )
+
+    def on_validation_epoch_start(self):
+        self.selection_tracker.reset()
+
+    def on_validation_epoch_end(self):
+        """Logs the distribution-distance metrics that drive checkpoint selection."""
+        if self.trainer.sanity_checking:
+            return
+        for k, v in self.selection_tracker.compute(prefix="val_dist").items():
+            self.log(k, float(v), on_step=False, on_epoch=True)
+        self.selection_tracker.reset()
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)

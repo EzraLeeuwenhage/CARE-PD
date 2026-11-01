@@ -334,6 +334,6 @@ class SpatioTemporalBackbone(nn.Module):
             else:
                 latent = h.mean(dim=(1, 2))  # Shape: (B, D)
 
-        out["latent"] = latent
+            out["latent"] = latent
 
         return out

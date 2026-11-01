@@ -254,9 +254,12 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
                 match = distances_df[(distances_df['Severity'].astype(str) == sev_name) & 
                                      (distances_df['Metric'] == cfg["name"])]
                 if not match.empty:
-                    ks = match.iloc[0]['KS_Stat']
-                    w = match.iloc[0]['Wasserstein']
-                    badge_text = f"K: {ks:.2f}\nW: {w:.2f}" if (not np.isnan(ks) and not np.isnan(w)) else "K: N/A\nW: N/A"
+                    energy = match.iloc[0]['Norm_Energy']
+                    floor = match.iloc[0]['Norm_Energy_Noise_Floor']
+                    if np.isnan(energy):
+                        badge_text = "NE: N/A"
+                    else:
+                        badge_text = f"NE: {energy:.2f}\nfloor: {floor:.2f}" if not np.isnan(floor) else f"NE: {energy:.2f}"
                     ax.text(
                         x_idx, y_max_auto + (y_range * 0.10), badge_text,
                         ha='center', va='bottom', fontsize=9.5, fontweight='bold',
@@ -288,7 +291,7 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
 def plot_physical_realism_tracking(val_epochs, floating_gt, floating_gen, foot_disp_gt, foot_disp_gen, out_dir):
     """Generates a Matplotlib tracked history plot over all epochs."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    
+
     axes[0].plot(val_epochs, floating_gt, color='cornflowerblue', linestyle='--', linewidth=2.5, label='Ground Truth Baseline')
     axes[0].plot(val_epochs, floating_gen, color='salmon', linestyle='-', linewidth=2.5, label='Generated Model')
     axes[0].set_title("Floating over Epochs", fontsize=13, fontweight='bold')
@@ -309,7 +312,25 @@ def plot_physical_realism_tracking(val_epochs, floating_gt, floating_gen, foot_d
     tracking_path = Path(out_dir) / "physical_realism_tracking.png"
     plt.savefig(tracking_path, dpi=300)
     plt.close()
-    
+
+    return tracking_path
+
+def plot_stationary_norm_energy_tracking(val_epochs, energy_hist, noise_floor_hist, out_dir):
+    """Tracks the stationary normalized energy distance over eval epochs against its GT-vs-GT noise floor (dashed)."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.plot(val_epochs, energy_hist, color='salmon', linestyle='-', linewidth=2.5, marker='o', label='Norm. energy distance (GT vs Generated)')
+    ax.plot(val_epochs, noise_floor_hist, color='cornflowerblue', linestyle='--', linewidth=2.5, label='Noise floor (GT vs GT halves)')
+    ax.set_title("Stationary Normalized Energy Distance over Epochs", fontsize=13, fontweight='bold')
+    ax.set_xlabel("Epoch", fontweight='bold')
+    ax.set_ylabel("Normalized Energy Distance (mean of 4 metrics)", fontweight='bold')
+    ax.legend()
+    ax.grid(True, linestyle='--', alpha=0.6)
+
+    plt.tight_layout()
+    tracking_path = Path(out_dir) / "stationary_norm_energy_tracking.png"
+    plt.savefig(tracking_path, dpi=300)
+    plt.close()
+
     return tracking_path
 
 def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):

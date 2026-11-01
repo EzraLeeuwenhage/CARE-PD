@@ -23,17 +23,12 @@ class H36MEvaluator:
         self.L_SHOULDER = 11
         self.R_SHOULDER = 14
         
-        # Major bones for bone-length checks (pelvis - hips - knees - ankles)
-        self.major_bones = [(0,1), (1,2), (2,3), (0,4), (4,5), (5,6)]
-
         self.metric_keys = [
-            "sequence_length", "mean_bone_length_variance", "floating", 
-            "mean_stance_displacement", "mean_step_length", "mean_step_asymmetry", 
-            "mean_active_walking_speed", "mean_global_walking_speed", "mean_cadence", 
-            "max_ankle_clearance", "mean_emos", "variance_emos"
+            "sequence_length", "floating", "mean_stance_displacement",
+            "mean_step_length", "mean_active_walking_speed", "mean_global_walking_speed",
+            "mean_cadence", "max_ankle_clearance", "mean_emos"
         ]
         self.nan_metrics = self.metric_keys.copy()
-        self.nan_metrics.remove("mean_bone_length_variance")
         self.nan_metrics.remove("sequence_length")
 
         # heel strike detection params
@@ -178,7 +173,7 @@ class H36MEvaluator:
 
     def _extract_sequence_metrics(self, seq_tensor, clip_id="Unknown"):
         """
-        Extracts metrics + sequence length for a single sequence.
+        Extracts the gait metrics in `metric_keys` + sequence length for a single sequence.
         Assumes seq_tensor shape is (T, 17, 3) and values are in meters.
         """
         if torch.is_tensor(seq_tensor):
@@ -192,26 +187,17 @@ class H36MEvaluator:
         # Return NaNs for sequences with no forward movement (in severity class 3)
         z_travel = abs(seq[-1, self.PELVIS, 2] - seq[0, self.PELVIS, 2])
         if z_travel < self.min_z_travel:
-            for m in self.nan_metrics: 
+            for m in self.nan_metrics:
                 metrics[m] = np.nan
             metrics["heel_strikes_info"] = []
             return metrics
 
-        # ---------------------------------------------------------
-        # PHYSICAL REALISM
-        # ---------------------------------------------------------
-        bone_variances = []
-        for (j1, j2) in self.major_bones:
-            bone_lengths = np.linalg.norm(seq[:, j1, :] - seq[:, j2, :], axis=-1)
-            bone_variances.append(np.var(bone_lengths))
-        metrics["mean_bone_length_variance"] = np.mean(bone_variances)
-
         # Heel Strike Detection
         peaks_info = self.detect_heel_stikes(seq)
-        
+
         if len(peaks_info) < 2:
             print(f"  Warning: Sequence '{clip_id}' too short or no heel strikes detected (T={T}, peaks={len(peaks_info)}). Returning NaN metrics.")
-            for m in self.nan_metrics: 
+            for m in self.nan_metrics:
                 metrics[m] = np.nan
 
             # Global speed and cadence can still be computed even with 0 or 1 strike
@@ -225,15 +211,15 @@ class H36MEvaluator:
         # Floating
         floats = []
         hs_info = []
-        
+
         for p, stance_idx in peaks_info:
             floats.append(seq[p, stance_idx, 1])
             hs_info.append({
-                "frame": int(p), 
-                "joint_idx": int(stance_idx), 
+                "frame": int(p),
+                "joint_idx": int(stance_idx),
                 "coord": seq[p, stance_idx, :].tolist()
             })
-                
+
         metrics["floating"] = np.mean(floats)
         metrics["heel_strikes_info"] = hs_info
 
@@ -245,19 +231,19 @@ class H36MEvaluator:
         step_lengths = []
         ankle_clearances = []
         stance_displacements = []
-        
+
         for i in range(1, len(peaks_info)):
             start, prev_stance_idx = peaks_info[i-1]
             end, curr_stance_idx = peaks_info[i]
-                
+
             # Stance foot (/ankle) displacement
             anchor_pos = seq[start, prev_stance_idx, :]
             end_pos = seq[end, prev_stance_idx, :]
-            
+
             # Calculate 3D Euclidean distance between the stance foot's position at the start and end of the step
             displacement = np.linalg.norm(end_pos - anchor_pos)
             stance_displacements.append(displacement)
-            
+
             # Step Length, horizontal distance between joints at moment of strike
             step_length = np.linalg.norm(seq[end, self.L_ANKLE, [0,2]] - seq[end, self.R_ANKLE, [0,2]])
             step_lengths.append(step_length)
@@ -268,17 +254,6 @@ class H36MEvaluator:
 
         metrics["mean_stance_displacement"] = np.mean(stance_displacements) if stance_displacements else np.nan
         metrics["mean_step_length"] = np.mean(step_lengths) if step_lengths else np.nan
-        
-        # Step Asymmetry (using Robinson Symmetry Index on consecutive alternating steps)
-        if len(step_lengths) > 1:
-            sl_arr = np.array(step_lengths)
-            diffs = np.abs(np.diff(sl_arr))
-            sums = sl_arr[:-1] + sl_arr[1:] + 1e-7
-            asymmetries = (2.0 * diffs / sums) * 100.0
-            metrics["mean_step_asymmetry"] = np.mean(asymmetries)
-        else:
-            metrics["mean_step_asymmetry"] = np.nan
-            
         metrics["max_ankle_clearance"] = np.max(ankle_clearances) if ankle_clearances else np.nan
 
         # Cadence (Steps per minute across the entire sequence)
@@ -323,7 +298,6 @@ class H36MEvaluator:
                 emos_at_strikes.append(emos)
 
             metrics["mean_emos"] = np.mean(emos_at_strikes) if emos_at_strikes else np.nan
-            metrics["variance_emos"] = np.var(emos_at_strikes) if emos_at_strikes else np.nan
 
         return metrics
 

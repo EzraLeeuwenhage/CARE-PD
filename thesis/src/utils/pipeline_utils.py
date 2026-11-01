@@ -1,6 +1,7 @@
 import os
 
 import numpy as np
+import pandas as pd
 import json
 from pathlib import Path
 import yaml
@@ -622,12 +623,21 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
     stat_distances_df = None
     stat_metrics_logged = {}
     if has_gen_data:
+        # Normalized energy distance + GT-vs-GT noise floor per metric (unified "overall" stationary set)
         comparator = DistributionComparator()
-        stat_results = comparator.compare(gt_stat_comp, gen_stat_comp)
-        stat_distances_df = comparator._format_results_to_dataframe(stat_results)
+        stat_rows = [
+            {
+                "Severity": "Overall",
+                "Metric": metric,
+                "Norm_Energy": comparator.compute_standardized_energy(gt_samples, gen_stat_comp["overall"].get(metric, np.array([]))),
+                "Norm_Energy_Noise_Floor": comparator.compute_energy_noise_floor(gt_samples),
+            }
+            for metric, gt_samples in gt_stat_comp["overall"].items()
+        ]
+        stat_distances_df = pd.DataFrame(stat_rows)
         stat_metrics_logged = {
-            "eval_stationary/Mean_Norm_Wasserstein": float(stat_distances_df["Norm_Wasserstein"].mean()),
-            "eval_stationary/Mean_KS": float(stat_distances_df["KS_Stat"].mean())
+            "eval_stationary/Mean_Norm_Energy_Distance": float(stat_distances_df["Norm_Energy"].mean()),
+            "eval_stationary/Norm_Energy_Noise_Floor": float(stat_distances_df["Norm_Energy_Noise_Floor"].mean()),
         }
     else:
         print("  [Stationary Track] Generated stationary data is empty (e.g. initial baseline). Omitting distance calculation.")

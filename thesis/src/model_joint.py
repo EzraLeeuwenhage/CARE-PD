@@ -452,6 +452,9 @@ class JointBaselineModel(ConditionalBaselineModel):
         accuracy = (gen_labels.to(batch['severity'].device) == batch['severity']).float().mean()
         self.log("val/label_accuracy", accuracy, on_step=False, on_epoch=True, sync_dist=True, prog_bar=True)
 
+        # Generated sequences are binned by the label the model generated
+        self._track_distribution_batch(batch, gt_pose, gen_pose, gt_trans, gen_trans, gen_labels)
+
         # Buffer labels and soft scores for epoch-level ROC AUC / confusion diagnostics
         self._val_label_buffer["y_true"].append(batch['severity'].cpu())
         self._val_label_buffer["y_pred"].append(gen_labels.cpu())
@@ -466,10 +469,12 @@ class JointBaselineModel(ConditionalBaselineModel):
         return val_mpjae_deg
 
     def on_validation_epoch_start(self):
+        super().on_validation_epoch_start()
         self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
 
     def on_validation_epoch_end(self):
-        """Logs epoch-level label diagnostics (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN)."""
+        """Logs distribution-distance metrics and epoch-level label diagnostics (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN)."""
+        super().on_validation_epoch_end()
         buf = getattr(self, "_val_label_buffer", None)
         if not buf or not buf["y_true"]:
             return
