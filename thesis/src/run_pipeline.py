@@ -175,6 +175,7 @@ if __name__ == "__main__":
             is_joint_model=is_joint_model, 
             step_name="Final Test",
             num_workers=num_workers,
+            label_metrics_prefix="test_labels",
         )
 
         smpl_evaluator = SMPLEvaluator(fps=30, num_workers=num_workers)

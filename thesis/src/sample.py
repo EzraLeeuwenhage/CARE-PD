@@ -28,6 +28,7 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
     all_gt_pose, all_gt_trans = [], []
     all_gen_pose, all_gen_trans = [], []
     all_gt_severities, all_gen_severities, all_prior_severities = [], [], []
+    all_gen_label_probs = []
     all_keys = []
     
     for i, batch in enumerate(tqdm(dataloader, desc=desc, leave=False)):
@@ -75,7 +76,9 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
         elif not is_joint_model and model.gen_mode == 'ar_rollout':
             outputs = model._run_ar_inference(batch, num_steps)
 
-        gen_pose, gen_trans, gen_labels, y_0_prior = unpack_inference_outputs(outputs)
+        gen_pose, gen_trans, gen_labels, y_0_prior, label_probs = unpack_inference_outputs(outputs)
+        if label_probs is not None:
+            all_gen_label_probs.extend(label_probs.cpu().tolist())
 
         if is_joint_model and force_joint_conditioning:
             # MGM-Cond: Force the severity score to match the ground truth prefix
@@ -103,5 +106,6 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
         "severities": all_gt_severities,
         "gen_severities": all_gen_severities,
         "prior_severities": all_prior_severities,
+        "gen_label_probs": all_gen_label_probs,
         "keys": all_keys
     }

@@ -6,7 +6,16 @@ from pathlib import Path
 import yaml
 import torch
 from collections import defaultdict
-from sklearn.metrics import confusion_matrix
+from sklearn.metrics import (
+    confusion_matrix,
+    balanced_accuracy_score,
+    cohen_kappa_score,
+    classification_report,
+    f1_score,
+    precision_recall_fscore_support,
+    roc_auc_score,
+    roc_curve,
+)
 import seaborn as sns
 import matplotlib.pyplot as plt
 from joblib import Parallel, delayed
@@ -56,7 +65,91 @@ def unpack_inference_outputs(outputs):
     gen_severity = outputs[2] if len(outputs) > 2 else None
     # Get scalar severity value for logging/rendering
     y_0_prior = outputs[3] if len(outputs) > 3 else None
-    return gen_pose, gen_trans, gen_severity, y_0_prior
+    # Get soft label posterior (B, num_classes) if labels were sampled (Joint model)
+    label_probs = outputs[4] if len(outputs) > 4 else None
+    return gen_pose, gen_trans, gen_severity, y_0_prior, label_probs
+
+# LABEL DIAGNOSTICS
+def compute_label_diagnostics(y_true, y_pred, y_prob=None, num_classes=4, prefix="label_metrics"):
+    """Computes multi-class severity prediction diagnostics beyond accuracy.
+
+    Overall: accuracy, balanced accuracy, macro/weighted F1, quadratic weighted kappa (ordinal),
+    mean absolute class error, macro one-vs-rest ROC AUC (from y_prob).
+    Per class: precision, recall, F1, support, TP/FP/FN/TN and one-vs-rest ROC AUC.
+    Classes absent from y_true get no AUC / recall entries (undefined).
+    """
+    y_true = np.asarray(y_true, dtype=int)
+    y_pred = np.asarray(y_pred, dtype=int)
+    labels = list(range(num_classes))
+    if len(y_true) == 0:
+        return {}
+
+    # Macro F1 over classes occurring in GT or predictions (absent classes would add a spurious F1 of 0)
+    present = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+    metrics = {
+        f"{prefix}/accuracy": float(np.mean(y_true == y_pred)),
+        f"{prefix}/balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
+        f"{prefix}/macro_f1": float(f1_score(y_true, y_pred, labels=present, average="macro", zero_division=0)),
+        f"{prefix}/weighted_f1": float(f1_score(y_true, y_pred, labels=labels, average="weighted", zero_division=0)),
+        f"{prefix}/mean_abs_class_error": float(np.mean(np.abs(y_true - y_pred))),
+    }
+    if len(np.unique(np.concatenate([y_true, y_pred]))) > 1:
+        metrics[f"{prefix}/quadratic_kappa"] = float(cohen_kappa_score(y_true, y_pred, labels=labels, weights="quadratic"))
+
+    precision, recall, f1, support = precision_recall_fscore_support(
+        y_true, y_pred, labels=labels, zero_division=0
+    )
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+    n_total = cm.sum()
+    for c in labels:
+        tp = int(cm[c, c])
+        fp = int(cm[:, c].sum() - tp)
+        fn = int(cm[c, :].sum() - tp)
+        metrics[f"{prefix}/class_{c}_TP"] = tp
+        metrics[f"{prefix}/class_{c}_FP"] = fp
+        metrics[f"{prefix}/class_{c}_FN"] = fn
+        metrics[f"{prefix}/class_{c}_TN"] = int(n_total - tp - fp - fn)
+        metrics[f"{prefix}/class_{c}_precision"] = float(precision[c])
+        metrics[f"{prefix}/class_{c}_support"] = int(support[c])
+        if support[c] > 0:
+            metrics[f"{prefix}/class_{c}_recall"] = float(recall[c])
+            metrics[f"{prefix}/class_{c}_f1"] = float(f1[c])
+
+    if y_prob is not None:
+        y_prob = np.asarray(y_prob, dtype=float)
+        class_aucs = []
+        for c in labels:
+            is_pos = (y_true == c)
+            # One-vs-rest AUC only defined if the class has both positives and negatives
+            if 0 < is_pos.sum() < len(y_true):
+                auc = float(roc_auc_score(is_pos.astype(int), y_prob[:, c]))
+                metrics[f"{prefix}/class_{c}_roc_auc"] = auc
+                class_aucs.append(auc)
+        if class_aucs:
+            metrics[f"{prefix}/macro_roc_auc"] = float(np.mean(class_aucs))
+
+    return metrics
+
+def plot_label_roc_curves(y_true, y_prob, out_path, num_classes=4):
+    """Plots one-vs-rest ROC curves per severity class for the joint model's label posterior."""
+    y_true = np.asarray(y_true, dtype=int)
+    y_prob = np.asarray(y_prob, dtype=float)
+    plt.figure(figsize=(6, 5))
+    for c in range(num_classes):
+        is_pos = (y_true == c)
+        if not (0 < is_pos.sum() < len(y_true)):
+            continue
+        fpr, tpr, _ = roc_curve(is_pos.astype(int), y_prob[:, c])
+        auc = roc_auc_score(is_pos.astype(int), y_prob[:, c])
+        plt.plot(fpr, tpr, linewidth=2, label=f"Class {c} (AUC={auc:.2f}, n={int(is_pos.sum())})")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="grey", linewidth=1)
+    plt.title('One-vs-Rest ROC Curves (Label Posterior)', fontsize=12, fontweight='bold')
+    plt.xlabel('False Positive Rate', fontsize=11, fontweight='bold')
+    plt.ylabel('True Positive Rate', fontsize=11, fontweight='bold')
+    plt.legend(loc="lower right", fontsize=9)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close()
 
 # GIFS
 def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, h36m_regressor, display_epoch):
@@ -89,7 +182,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
                 anchor_data["batch"], num_steps=pl_module.num_steps, generator=gen
             )
 
-        gen_full_pose, gen_full_trans, gen_severity, _ = unpack_inference_outputs(outputs)
+        gen_full_pose, gen_full_trans, gen_severity, _, _ = unpack_inference_outputs(outputs)
         gen_sev_val = gen_severity[0].item() if gen_severity is not None else None
         
         # Extract valid unpadded frames based on sequence length
@@ -248,11 +341,13 @@ def format_and_convert(data_dict, cfg, is_joint_model=False, save_to_disk=False)
         "gt_h36m_dict": gt_h36m_dict, "gen_h36m_dict": gen_h36m_dict,
         "gt_key_to_severity": gt_labels["key_to_severity"],
         "gen_key_to_severity": gen_labels["key_to_severity"],
-        "out_dir": out_dir, "prior_severities": data_dict.get("prior_severities", [])
+        "out_dir": out_dir, "prior_severities": data_dict.get("prior_severities", []),
+        "gen_label_probs": data_dict.get("gen_label_probs", []),
     }
 
 # EVALUATE AND PLOT
-def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_model=False, step_name="Epoch", num_workers=4):
+def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_model=False, step_name="Epoch", num_workers=4,
+                                    label_metrics_prefix="eval_labels"):
     """Orchestrates global MPJAE pre-evaluation, splits datasets, and runs isolated tracks."""
     out_dir = memory_data["out_dir"]
     vis_out_dir = out_dir / f"visualizations_{step_name.replace(' ', '_')}"
@@ -295,10 +390,20 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
     stationary_metrics = evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=num_workers)
     metrics_dict.update(stationary_metrics)
 
-    # Confusion Matrices (Joint Model only)
+    # Confusion Matrices + Label Diagnostics (Joint Model only)
     if is_joint_model:
         y_true = [v for k, v in memory_data["gt_key_to_severity"].items() if k.startswith("seq_")]
         y_pred = [v for k, v in memory_data["gen_key_to_severity"].items() if k.startswith("seq_")]
+        y_prob = memory_data.get("gen_label_probs") or None
+        if y_prob is not None and len(y_prob) != len(y_true):
+            y_prob = None
+
+        metrics_dict.update(compute_label_diagnostics(y_true, y_pred, y_prob, prefix=label_metrics_prefix))
+        print(f"\n  [Label Diagnostics] {step_name}")
+        print(classification_report(y_true, y_pred, labels=[0, 1, 2, 3], zero_division=0, digits=3))
+        if y_prob is not None:
+            plot_label_roc_curves(y_true, y_prob, vis_out_dir / "label_roc_curves.png")
+
         plt.figure(figsize=(6, 5))
         sns.heatmap(confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3]), annot=True, fmt='d', cmap='Blues', 
                     xticklabels=[0, 1, 2, 3], yticklabels=[0, 1, 2, 3])

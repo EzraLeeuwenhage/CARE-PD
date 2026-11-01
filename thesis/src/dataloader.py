@@ -87,18 +87,41 @@ class MotionNormalizer:
         return (trans * self.trans_std) + self.trans_mean
 
 
+def verify_no_patient_leakage(split_keys: dict[str, list[str]], expected_keys: list[str] | None = None) -> None:
+    """Raises if any patient (or sequence) appears in more than one split, or if sequences were lost."""
+    split_pids = {s: {extract_patient_id(k) for k in keys} for s, keys in split_keys.items()}
+    names = list(split_keys.keys())
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            shared = split_pids[a] & split_pids[b]
+            if shared:
+                raise RuntimeError(f"[DataLoader] Patient leakage between '{a}' and '{b}': {sorted(shared)}")
+
+    all_split_keys = [k for keys in split_keys.values() for k in keys]
+    if len(all_split_keys) != len(set(all_split_keys)):
+        raise RuntimeError("[DataLoader] Duplicate sequence keys across splits.")
+    if expected_keys is not None and set(all_split_keys) != set(expected_keys):
+        raise RuntimeError("[DataLoader] Split keys do not match the candidate pool.")
+
+
 def compute_patient_stratified_splits(
     all_keys: list[str],
     key_to_stratum: dict[str, str],
     key_to_severity: dict[str, int],
-    eval_split: float = 0.1,
+    eval_split: float = 0.2,
     test_split: float = 0.2,
     seed: int = 42,
 ) -> tuple[dict[str, list[str]], dict[str, dict]]:
-    """Generates a zero-leakage, subject-exclusive dataset split ensuring full walking strata coverage."""
+    """Generates a zero-leakage, subject-exclusive dataset split ensuring walking strata and severity coverage.
+
+    Coverage items (strata + severity classes) are assigned rarest-first in split priority order
+    train -> test -> eval, so items held by only 2 patients (e.g. severity 3) land in train and test.
+    """
     patient_to_keys = defaultdict(list)
     patient_strata = defaultdict(set)
     patient_sevs = defaultdict(set)
+    # Coverage items: walking strata and severity classes ("sev_<c>"), with per-patient sequence counts
+    patient_item_counts = defaultdict(lambda: defaultdict(int))
 
     for k in all_keys:
         pid = extract_patient_id(k)
@@ -109,6 +132,10 @@ def compute_patient_stratified_splits(
         patient_to_keys[pid].append(k)
         patient_strata[pid].add(stratum)
         patient_sevs[pid].add(sev)
+        patient_item_counts[pid][stratum] += 1
+        patient_item_counts[pid][f"sev_{sev}"] += 1
+
+    patient_items = {p: set(c.keys()) for p, c in patient_item_counts.items()}
 
     all_patients = sorted(patient_to_keys.keys())
     total_seqs = len(all_keys)
@@ -132,34 +159,37 @@ def compute_patient_stratified_splits(
         'train': total_seqs - int(total_seqs * eval_split) - int(total_seqs * test_split),
     }
 
-    # Count patients per stratum to order rarity
-    strata_patient_counts = defaultdict(int)
-    for pid, s_set in patient_strata.items():
-        for s in s_set:
-            strata_patient_counts[s] += 1
+    # Count patients per coverage item to order rarity
+    item_patient_counts = defaultdict(int)
+    for pid, i_set in patient_items.items():
+        for item in i_set:
+            item_patient_counts[item] += 1
 
-    sorted_strata = sorted(strata_patient_counts.keys(), key=lambda s: strata_patient_counts[s])
+    sorted_items = sorted(item_patient_counts.keys(), key=lambda i: (item_patient_counts[i], i))
 
     split_patients = {'train': set(), 'eval': set(), 'test': set()}
     split_seq_counts = {'train': 0, 'eval': 0, 'test': 0}
     split_strata_covered = {'train': set(), 'eval': set(), 'test': set()}
+    split_items_covered = {'train': set(), 'eval': set(), 'test': set()}
     assigned_patients = set()
-    active_splits = ['train'] + [s for s in ['eval', 'test'] if target_counts[s] > 0]
+    # Test before eval: when an item is held by only 2 patients, the final test set gets the second one
+    active_splits = ['train'] + [s for s in ['test', 'eval'] if target_counts[s] > 0]
 
-    # Guaranteed Strata Coverage
-    for stratum in sorted_strata:
+    # Guaranteed Strata + Severity Coverage
+    for item in sorted_items:
         for split_name in active_splits:
-            if stratum in split_strata_covered[split_name]:
+            if item in split_items_covered[split_name]:
                 continue
 
-            candidates = [p for p in all_patients if p not in assigned_patients and stratum in patient_strata[p]]
+            candidates = [p for p in all_patients if p not in assigned_patients and item in patient_items[p]]
             if not candidates:
                 continue
 
             def candidate_score(p):
-                new_strata_cnt = len(patient_strata[p] - split_strata_covered[split_name])
+                new_items_cnt = len(patient_items[p] - split_items_covered[split_name])
+                item_seqs = patient_item_counts[p][item]
                 budget_penalty = -abs((split_seq_counts[split_name] + len(patient_to_keys[p])) - target_counts[split_name])
-                return (new_strata_cnt, budget_penalty)
+                return (new_items_cnt, item_seqs, budget_penalty)
 
             candidates.sort(key=lambda p: (candidate_score(p), p), reverse=True)
             chosen = candidates[0]
@@ -168,6 +198,7 @@ def compute_patient_stratified_splits(
             assigned_patients.add(chosen)
             split_seq_counts[split_name] += len(patient_to_keys[chosen])
             split_strata_covered[split_name].update(patient_strata[chosen])
+            split_items_covered[split_name].update(patient_items[chosen])
 
     # Budget Filling with Remaining Patients
     rng = random.Random(seed)
@@ -177,7 +208,8 @@ def compute_patient_stratified_splits(
     for p in remaining_patients:
         p_seqs = len(patient_to_keys[p])
         deficits = {s: target_counts[s] - split_seq_counts[s] for s in ['eval', 'test']}
-        eligible = [s for s in ['eval', 'test'] if deficits[s] > 0]
+        # Only assign if it brings the split closer to its target (avoids overshooting by a whole patient)
+        eligible = [s for s in ['eval', 'test'] if deficits[s] > 0 and deficits[s] * 2 >= p_seqs]
 
         if eligible:
             best_split = max(eligible, key=lambda s: deficits[s])
@@ -197,30 +229,39 @@ def compute_patient_stratified_splits(
         'test': [k for p in sorted(split_patients['test']) for k in sorted(patient_to_keys[p])],
     }
 
+    verify_no_patient_leakage(split_keys, expected_keys=all_keys)
+
+    split_sevs = {
+        s: sorted({sev for p in split_patients[s] for sev in patient_sevs[p]})
+        for s in ['train', 'eval', 'test']
+    }
     stats = {
         split_name: {
             "patients": sorted(split_patients[split_name]),
             "num_seqs": len(split_keys[split_name]),
             "strata_covered": sorted(split_strata_covered[split_name]),
+            "severities_covered": split_sevs[split_name],
         }
         for split_name in ['train', 'eval', 'test']
     }
 
     # High-level overview table
-    print("\n" + "=" * 88)
+    print("\n" + "=" * 104)
     print(f"ZERO-LEAKAGE SUBJECT-EXCLUSIVE DATASET SPLIT (Patients: {len(all_patients)} | Sequences: {total_seqs:,})")
-    print("=" * 88)
-    print(f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Patient IDs'}")
-    print("-" * 88)
+    print("=" * 104)
+    print(f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Sev Classes':<13} | {'Patient IDs'}")
+    print("-" * 104)
     for s_name in ['train', 'eval', 'test']:
         p_list = stats[s_name]["patients"]
         p_cnt = len(p_list)
         s_cnt = stats[s_name]["num_seqs"]
         pct = (s_cnt / max(total_seqs, 1)) * 100
         strata_cnt = len(stats[s_name]["strata_covered"])
+        sev_str = ",".join(str(c) for c in stats[s_name]["severities_covered"])
         p_str = ", ".join(p_list[:6]) + ("..." if len(p_list) > 6 else "")
-        print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / 6 present  | {p_str}")
-    print("=" * 88 + "\n")
+        print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / 6 present  | {sev_str:<13} | {p_str}")
+    print("=" * 104)
+    print("  * Patient leakage check passed: train / eval / test patient sets are disjoint.\n")
 
     return split_keys, stats
 
@@ -246,7 +287,7 @@ class BaseSMPLDataset(Dataset):
         self.normalize = self.normalize_pose or self.normalize_trans
         self.normalizer = normalizer
 
-        eval_split = self.cfg['training'].get('eval_split', 0.1)
+        eval_split = self.cfg['training'].get('eval_split', 0.2)
         test_split = self.cfg['training'].get('test_split', 0.2)
         split_seed = self.cfg['training'].get('split_seed', 42)
 
@@ -299,13 +340,23 @@ class BaseSMPLDataset(Dataset):
         with open(strata_labels_path, "r") as f:
             self.key_to_stratum = json.load(f)
 
+        # Patient split always uses the full-sequence strata labels, independent of mode,
+        # so train (60f labels in AR mode) and eval/test (200f labels) share one identical split
+        split_strata_path = configured_path.parent / f"walking_strata_labels_{self.max_sequence_len}f.json"
+        split_strata_path = split_strata_path if split_strata_path.exists() else configured_path
+        if split_strata_path == strata_labels_path:
+            split_key_to_stratum = self.key_to_stratum
+        else:
+            with open(split_strata_path, "r") as f:
+                split_key_to_stratum = json.load(f)
+
         valid_pool_keys, self.discarded_keys, self.discarded_no_travel = self._filter_valid_sequences(all_keys)
 
-        cache_key = (str(smpl_path), str(strata_labels_path), eval_split, test_split, split_seed, tuple(sorted(valid_pool_keys)))
+        cache_key = (str(smpl_path), str(split_strata_path), eval_split, test_split, split_seed, tuple(sorted(valid_pool_keys)))
         if cache_key not in _SPLIT_CACHE:
             _SPLIT_CACHE[cache_key] = compute_patient_stratified_splits(
                 all_keys=valid_pool_keys,
-                key_to_stratum=self.key_to_stratum,
+                key_to_stratum=split_key_to_stratum,
                 key_to_severity=self.key_to_severity,
                 eval_split=eval_split,
                 test_split=test_split,
