@@ -32,7 +32,7 @@ windowing:
 
   max_sequence_len: 200         # Required for one_shot padding and full sequence testing
   full_seq_step_size: 100       # Define fullsequence train dataloader stride for window extraction
-  min_z_travel: 0.5             # Used by H36MEvaluator to skip stationary sequences
+  min_z_travel: 0.65            # Planar displacement (m) separating stationary from mobile sequences (GT has no sequence in 0.6-0.7 m)
   filter_z_travel: false        # Set to 'true' to filter stationary sequences from dataset
 
 training:
@@ -55,7 +55,7 @@ training:
 
   prior_type: "standard"        # Options: "adaptive" (damped acceleration trend) | "standard" (naive prefix mean)
   prior_noise_scale: 1.0        # Used for informed prior generation
-  use_cumsum_prior: true        # Set to true to have prefix accumulate noise over time
+  use_cumsum_prior: true        # Only used with root_representation "absolute" (cumulative position noise); no effect for "velocity"
 
   epochs: 200
   learning_rate: 0.0003
@@ -63,6 +63,10 @@ training:
   eta_min: 0.00005
   batch_size: 32
   shuffle: true
+  strata_oversampling: true          # Oversample rare walking strata in training (ablation: false)
+  stationary_oversample_factor: 5    # Copies per Strictly_Stationary training window
+  kinematic_pose_weights: true       # Joint-importance weighted pose loss (ablation: false = uniform)
+  seed: 0                            # Training seed (model init, noise, data order); split uses split_seed
 
   eval_split: 0.1                # Subject-exclusive 70/10/20 train/eval/test patient split
   test_split: 0.2

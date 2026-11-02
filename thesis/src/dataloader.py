@@ -326,6 +326,9 @@ class BaseSMPLDataset(Dataset):
         self.step_size = self.cfg['windowing']['step_size']
         self.min_z_travel = self.cfg['windowing'].get('min_z_travel', 0.5)
         self.filter_z_travel = self.cfg['windowing'].get('filter_z_travel', False)
+        self.strata_oversampling = self.cfg['training'].get('strata_oversampling', True)
+        # Copies per Strictly_Stationary training window (only used when strata_oversampling is on)
+        self.stationary_oversample_factor = int(self.cfg['training'].get('stationary_oversample_factor', 5))
 
         self.root_representation = self.cfg['data'].get('root_representation', 'absolute')
         default_norm = self.cfg['data'].get('normalize', False)
@@ -569,9 +572,9 @@ class SMPLDataset(BaseSMPLDataset):
                     chunk_counts[sev] += 1
 
         # Stratified oversampling during training to boost rare walking strata presence
-        if self.mode == 'train':
+        if self.mode == 'train' and self.strata_oversampling:
             STRATA_OVERSAMPLE_WEIGHTS_60F = {
-                "Strictly_Stationary": 5,
+                "Strictly_Stationary": self.stationary_oversample_factor,
                 "Sustained_Shuffling": 4,
                 "Gait_Termination":    2,
                 "Mixed_Oscillation":   1,
@@ -671,9 +674,9 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
             self.window_indices.sort(key=lambda item: self.pose_data[item[0]].shape[0])
 
         # Stratified oversampling during training to boost rare walking strata presence
-        if self.mode == 'train':
+        if self.mode == 'train' and self.strata_oversampling:
             STRATA_OVERSAMPLE_WEIGHTS_200F = {
-                "Strictly_Stationary": 5,
+                "Strictly_Stationary": self.stationary_oversample_factor,
                 "Sustained_Shuffling": 5,
                 "Gait_Termination":    3,
                 "Mixed_Oscillation":   1,

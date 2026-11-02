@@ -210,7 +210,9 @@ def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, devi
         zero_pose = torch.zeros((sub_T, 3), device=device)
         zero_hand = torch.zeros((sub_T, 15, 3), device=device)
 
-        with torch.no_grad():
+        # Full fp32 even when called under bf16 autocast (e.g. inside Lightning validation_step):
+        # bf16 joints are too coarse for gait features and .numpy() does not support bfloat16
+        with torch.no_grad(), torch.autocast(device_type=torch.device(device).type, enabled=False):
             out = smpl_model(betas=betas, body_pose=body_pose, global_orient=global_orient,
                              jaw_pose=zero_pose, leye_pose=zero_pose, reye_pose=zero_pose,
                              left_hand_pose=zero_hand, right_hand_pose=zero_hand,
@@ -219,7 +221,7 @@ def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, devi
             vertices_world = out.vertices + t_sub[:, None, :]
             h36m_joints = vertices2joints(h36m_regressor, vertices_world)
 
-        h36m_chunks.append(h36m_joints.cpu().numpy())
+        h36m_chunks.append(h36m_joints.float().cpu().numpy())
 
     h36m_all = np.concatenate(h36m_chunks, axis=0) if h36m_chunks else np.empty((0, 17, 3), dtype=np.float32)
 

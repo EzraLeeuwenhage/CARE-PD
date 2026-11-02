@@ -152,7 +152,7 @@ def plot_sequence_length_distributions(
     plt.close()
     print(f"Saved 2x2 per-class breakdown plot to: {fig2_path}")
 
-def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, output_dir, show_outliers=False):
+def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, output_dir, show_outliers=False, min_travel=0.5):
     """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics without severity class separation."""
     df = pd.DataFrame(stationary_records)
     if df.empty:
@@ -279,7 +279,7 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
     )
 
     fig.suptitle(
-        "Stationary Gait Pathology Profile (Displacement < 0.5m)",
+        f"Stationary Gait Pathology Profile (Displacement < {min_travel:g}m)",
         fontsize=15, fontweight='bold', y=0.98
     )
     plt.tight_layout()

@@ -13,7 +13,7 @@ h36m_joint_paths = [
 ]
 
 
-def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=15, elev=35, azim=110, roll=0, gen_severity=None, is_stratum=None):
+def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=15, elev=35, azim=110, roll=0, gen_severity=None, is_stratum=None, gt_severity=None):
     num_frames = min(gt_seq.shape[0], prior_seq.shape[0], gen_seq.shape[0])
     
     # Pool spatial bounds once across all frames and joints
@@ -49,7 +49,7 @@ def render_three_way_gif(gt_seq, prior_seq, gen_seq, severity, output_path, fps=
     ]
 
     titles = [
-        "1. Original Ground Truth",
+        "1. Original Ground Truth" if gt_severity is None else f"1. Original Ground Truth (GT Class: {gt_severity})",
         "2. Generated FM Prior (x_0)",
         "3. Synthetic Model Output" if gen_severity is None else f"3. Synthetic Model Output (Gen Class: {gen_severity})"
     ]

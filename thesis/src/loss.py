@@ -41,14 +41,14 @@ class KinematicWeightedPoseLoss(nn.Module):
     
     Preserves E[u|x_t] minimizer while scaling gradients to prevent vanishing loss.
     """
-    def __init__(self, scale_factor: float = 5.0, pose_dim: int = 3):
+    def __init__(self, scale_factor: float = 5.0, pose_dim: int = 3, use_kinematic_weights: bool = True):
         super().__init__()
         self.scale_factor = scale_factor
         self.num_joints = 24
         self.pose_dim = pose_dim
 
-        # Assemble weight vector across joints in exact SMPL order
-        raw_weights = [JOINT_MPJAE_WEIGHTS[name] for name in SMPL_24_JOINTS]
+        # Assemble weight vector across joints in exact SMPL order (uniform weights for the ablation)
+        raw_weights = [JOINT_MPJAE_WEIGHTS[name] if use_kinematic_weights else 1.0 for name in SMPL_24_JOINTS]
         weight_tensor = torch.tensor(raw_weights, dtype=torch.float32)
         
         # Normalize so mean weight across all joints is exactly 1.0

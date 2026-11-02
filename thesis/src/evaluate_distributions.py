@@ -70,13 +70,14 @@ class DistributionComparator:
             return np.nan
         return float(energy_distance(p_clean, q_clean)) / scale
 
-    def compute_energy_noise_floor(self, p_samples, n_splits=100, seed=0):
+    def compute_energy_noise_floor(self, p_samples, n_splits=500, seed=0):
         """Energy distance between random halves of the GT samples, normalized by the full-GT std.
 
         Reference for how small the distance can get at this sample size: a generated sample that is
-        indistinguishable from GT scores about this value.
+        indistinguishable from GT scores about this value. Samples are sorted first so the (seeded)
+        Monte-Carlo estimate does not depend on the order the sequences arrive in.
         """
-        p_clean = p_samples[~np.isnan(p_samples)]
+        p_clean = np.sort(p_samples[~np.isnan(p_samples)])
         if len(p_clean) < 4:
             return np.nan
 

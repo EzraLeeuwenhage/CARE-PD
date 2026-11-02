@@ -76,8 +76,9 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.selection_tracker = SelectionMetricTracker(min_travel=cfg['windowing'].get('min_z_travel', 0.5))
 
         self.pose_loss_fn = KinematicWeightedPoseLoss(
-            scale_factor=self.pose_loss_scale, 
-            pose_dim=self.backbone.pose_dim
+            scale_factor=self.pose_loss_scale,
+            pose_dim=self.backbone.pose_dim,
+            use_kinematic_weights=cfg['training'].get('kinematic_pose_weights', True),
         )
 
     def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, pad_mask=None):

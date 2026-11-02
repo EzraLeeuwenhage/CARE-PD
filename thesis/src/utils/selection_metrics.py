@@ -53,7 +53,7 @@ class SelectionMetricTracker:
     """
 
     def __init__(self, min_travel=0.5, fps=30, w1_classes=(0, 1, 2), energy_class=3,
-                 min_samples=5, noise_floor_splits=100, seed=0):
+                 min_samples=5, noise_floor_splits=500, seed=0):
         self.min_travel = min_travel
         self.w1_classes = tuple(w1_classes)
         self.energy_class = energy_class
@@ -70,7 +70,8 @@ class SelectionMetricTracker:
         self.reset()
 
     def reset(self):
-        self.records = []
+        # Per source: list of (feature vector, planar displacement, severity label)
+        self.rows = {"gt": [], "gen": []}
 
     # Feature extraction
     def _ensure_smpl(self, device):
@@ -92,32 +93,37 @@ class SelectionMetricTracker:
         vals = [float(h.get(k, np.nan)) for k in H36M_FEATURES] + [float(c[k]) for k in SMPL_FEATURES]
         return np.array(vals, dtype=float)
 
+    def extract_features(self, poses, transs, device):
+        """Per-sequence (feature vector, planar displacement) for physical-space pose (T, 24, D) / trans (T, 3)."""
+        poses = [torch.as_tensor(p).detach().float().cpu() for p in poses]
+        transs = [torch.as_tensor(t).detach().float().cpu() for t in transs]
+        if not poses:
+            return []
+        self._ensure_smpl(device)
+        h36m = batched_forward_to_h36m(poses, transs, self._smpl, self._regressor, device)
+        return [
+            (self._features(h, p.numpy()), self._planar_displacement(t.numpy()))
+            for h, p, t in zip(h36m, poses, transs)
+        ]
+
+    def add_rows(self, source, feats_disps, sevs):
+        """Adds precomputed (feature vector, displacement) rows to the 'gt' or 'gen' side."""
+        for (f, d), s in zip(feats_disps, sevs):
+            self.rows[source].append((f, d, int(s)))
+
     def _add_sequences(self, gt_pose, gen_pose, gt_trans, gen_trans, gt_sev, gen_sev, keys, device):
         """Lists of per-sequence tensors in physical space: pose (T, 24, D), trans (T, 3)."""
-        n = len(gen_pose)
-        to_cpu = lambda ts: [t.detach().float().cpu() for t in ts]
-        gt_pose, gen_pose, gt_trans, gen_trans = map(to_cpu, (gt_pose, gen_pose, gt_trans, gen_trans))
-        self._ensure_smpl(device)
-
-        need_gt = [i for i in range(n) if keys[i] is None or keys[i] not in self._gt_cache]
-        gt_h36m = batched_forward_to_h36m(
-            [gt_pose[i] for i in need_gt], [gt_trans[i] for i in need_gt], self._smpl, self._regressor, device
-        ) if need_gt else []
-        gen_h36m = batched_forward_to_h36m(gen_pose, gen_trans, self._smpl, self._regressor, device)
-
-        gt_feats = {}
-        for j, i in enumerate(need_gt):
-            gt_feats[i] = (self._features(gt_h36m[j], gt_pose[i].numpy()), self._planar_displacement(gt_trans[i].numpy()))
+        need_gt = [i for i in range(len(gen_pose)) if keys[i] is None or keys[i] not in self._gt_cache]
+        new_gt = dict(zip(need_gt, self.extract_features(
+            [gt_pose[i] for i in need_gt], [gt_trans[i] for i in need_gt], device
+        )))
+        for i, fd in new_gt.items():
             if keys[i] is not None:
-                self._gt_cache[keys[i]] = gt_feats[i]
+                self._gt_cache[keys[i]] = fd
 
-        for i in range(n):
-            gt_f, gt_d = gt_feats[i] if i in gt_feats else self._gt_cache[keys[i]]
-            self.records.append({
-                "gt_f": gt_f, "gt_d": gt_d, "gt_sev": int(gt_sev[i]),
-                "gen_f": self._features(gen_h36m[i], gen_pose[i].numpy()),
-                "gen_d": self._planar_displacement(gen_trans[i].numpy()), "gen_sev": int(gen_sev[i]),
-            })
+        gt_fd = [new_gt[i] if i in new_gt else self._gt_cache[keys[i]] for i in range(len(gen_pose))]
+        self.add_rows("gt", gt_fd, gt_sev)
+        self.add_rows("gen", self.extract_features(gen_pose, gen_trans, device), gen_sev)
 
     def add_batch(self, gt_pose, gen_pose, gt_trans, gen_trans, seq_len, gt_sev, gen_sev, keys=None):
         """Padded tensors in physical space: pose (B, T, 24, D), trans (B, T, 3), seq_len/sev (B,)."""
@@ -145,8 +151,8 @@ class SelectionMetricTracker:
     # Metrics
     def _collect(self, source, sev_class, mobile_only):
         rows = [
-            r[f"{source}_f"] for r in self.records
-            if r[f"{source}_sev"] == sev_class and (not mobile_only or r[f"{source}_d"] >= self.min_travel)
+            f for f, d, s in self.rows[source]
+            if s == sev_class and (not mobile_only or d >= self.min_travel)
         ]
         return np.array(rows, dtype=float).reshape(-1, len(FEATURES))
 

@@ -1,4 +1,5 @@
 import os
+import re
 
 import numpy as np
 import pandas as pd
@@ -17,7 +18,6 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
-import seaborn as sns
 import matplotlib.pyplot as plt
 from joblib import Parallel, delayed
 
@@ -131,6 +131,61 @@ def compute_label_diagnostics(y_true, y_pred, y_prob=None, num_classes=4, prefix
 
     return metrics
 
+_PER_CLASS_LABEL_KEY = re.compile(r"_labels/class_\d+_")
+
+def without_per_class_label_metrics(metrics):
+    """Drops the per-class label scalars (TP/FP/FN/TN, precision, recall, F1, AUC, support).
+
+    They stay in the saved test_metrics.json and are shown together in the label summary figure,
+    so the W&B charts only carry the overall label metrics.
+    """
+    return {k: v for k, v in metrics.items() if not _PER_CLASS_LABEL_KEY.search(k)}
+
+def plot_label_summary(y_true, y_pred, diagnostics, prefix, out_path, num_classes=4):
+    """One figure for all label metrics: confusion matrix (left) + per-class metric heatmap (right)."""
+    labels = list(range(num_classes))
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+    row_norm = cm / np.maximum(cm.sum(axis=1, keepdims=True), 1)
+
+    columns = [("precision", "Precision"), ("recall", "Recall"), ("f1", "F1"), ("roc_auc", "ROC AUC")]
+    table = np.array([[diagnostics.get(f"{prefix}/class_{c}_{key}", np.nan) for key, _ in columns] for c in labels])
+    support = [int(diagnostics.get(f"{prefix}/class_{c}_support", 0)) for c in labels]
+
+    fig, (ax_cm, ax_tab) = plt.subplots(1, 2, figsize=(13, 5.2), gridspec_kw={"width_ratios": [1.05, 1]})
+
+    ax_cm.imshow(row_norm, cmap="Blues", vmin=0, vmax=1)
+    for i in labels:
+        for j in labels:
+            ax_cm.text(j, i, f"{cm[i, j]}", ha="center", va="center", fontsize=12, fontweight="bold",
+                       color="white" if row_norm[i, j] > 0.55 else "black")
+    ax_cm.set_xticks(labels)
+    ax_cm.set_yticks(labels)
+    ax_cm.set_yticklabels([f"{c} (n={support[c]})" for c in labels])
+    ax_cm.set_xlabel("Predicted label", fontsize=11, fontweight="bold")
+    ax_cm.set_ylabel("Actual label", fontsize=11, fontweight="bold")
+    ax_cm.set_title("Confusion matrix (counts, shade = row share)", fontsize=12, fontweight="bold")
+
+    ax_tab.imshow(np.ma.masked_invalid(table), cmap="YlGn", vmin=0, vmax=1)
+    for i in labels:
+        for j in range(len(columns)):
+            v = table[i, j]
+            ax_tab.text(j, i, "–" if np.isnan(v) else f"{v:.2f}", ha="center", va="center", fontsize=12,
+                        fontweight="bold", color="black" if np.isnan(v) or v < 0.75 else "white")
+    ax_tab.set_xticks(range(len(columns)))
+    ax_tab.set_xticklabels([name for _, name in columns])
+    ax_tab.set_yticks(labels)
+    ax_tab.set_yticklabels([f"Class {c}" for c in labels])
+    ax_tab.set_title("Per-class metrics", fontsize=12, fontweight="bold")
+
+    overall = [("balanced_accuracy", "Bal. acc"), ("macro_f1", "Macro F1"), ("quadratic_kappa", "QWK"),
+               ("macro_roc_auc", "Macro AUC"), ("mean_abs_class_error", "MAE")]
+    fig.suptitle("  |  ".join(f"{name}: {diagnostics[f'{prefix}/{key}']:.2f}"
+                              for key, name in overall if f"{prefix}/{key}" in diagnostics),
+                 fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close()
+
 def plot_label_roc_curves(y_true, y_prob, out_path, num_classes=4):
     """Plots one-vs-rest ROC curves per severity class for the joint model's label posterior."""
     y_true = np.asarray(y_true, dtype=int)
@@ -185,7 +240,9 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
 
         gen_full_pose, gen_full_trans, gen_severity, _, _ = unpack_inference_outputs(outputs)
         gen_sev_val = gen_severity[0].item() if gen_severity is not None else None
-        
+        # Ground-truth class of the anchor sequence (not obvious from the title for walking-stratum anchors)
+        gt_sev_val = int(anchor_data["batch"]['severity'][0].item())
+
         # Extract valid unpadded frames based on sequence length
         l = anchor_data["batch"]['seq_len'][0].item()
         gt_full_pose = anchor_data["batch"]['pose'][0, :l]
@@ -273,13 +330,13 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         )
 
         gif_path = vis_dir / f"anchor_class_{sev_val}_epoch_{display_epoch}.gif"
-        render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val, is_stratum))
+        render_tasks.append((triplet_h36m[0], triplet_h36m[1], triplet_h36m[2], sev_val, gif_path, gen_sev_val, is_stratum, gt_sev_val))
 
     # Parallel CPU GIF Rendering across all anchors
     gif_workers = max(1, min(pl_module.num_workers, len(render_tasks), os.cpu_count() or 1))
     gif_paths = Parallel(n_jobs=gif_workers, backend="loky")(
         delayed(render_three_way_gif)(
-            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5], is_stratum=t[6]
+            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5], is_stratum=t[6], gt_severity=t[7]
         ) for t in render_tasks
     )
 
@@ -388,7 +445,7 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
     metrics_dict = evaluate_standard_track(standard_data, vis_out_dir, num_workers=num_workers)
 
     # Eval stationary sequences
-    stationary_metrics = evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=num_workers)
+    stationary_metrics = evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=num_workers, min_travel=min_z_travel)
     metrics_dict.update(stationary_metrics)
 
     # Confusion Matrices + Label Diagnostics (Joint Model only)
@@ -399,21 +456,14 @@ def evaluate_and_plot_distributions(memory_data, min_z_travel=0.5, is_joint_mode
         if y_prob is not None and len(y_prob) != len(y_true):
             y_prob = None
 
-        metrics_dict.update(compute_label_diagnostics(y_true, y_pred, y_prob, prefix=label_metrics_prefix))
+        label_diagnostics = compute_label_diagnostics(y_true, y_pred, y_prob, prefix=label_metrics_prefix)
+        metrics_dict.update(label_diagnostics)
         print(f"\n  [Label Diagnostics] {step_name}")
         print(classification_report(y_true, y_pred, labels=[0, 1, 2, 3], zero_division=0, digits=3))
         if y_prob is not None:
             plot_label_roc_curves(y_true, y_prob, vis_out_dir / "label_roc_curves.png")
 
-        plt.figure(figsize=(6, 5))
-        sns.heatmap(confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3]), annot=True, fmt='d', cmap='Blues', 
-                    xticklabels=[0, 1, 2, 3], yticklabels=[0, 1, 2, 3])
-        plt.title('Actual Label vs Predicted Label Correlation', fontsize=12, fontweight='bold')
-        plt.xlabel('Predicted Label', fontsize=11, fontweight='bold')
-        plt.ylabel('Actual Label', fontsize=11, fontweight='bold')
-        plt.tight_layout()
-        plt.savefig(vis_out_dir / "label_confusion_matrix.png", dpi=300)
-        plt.close()
+        plot_label_summary(y_true, y_pred, label_diagnostics, label_metrics_prefix, vis_out_dir / "label_summary.png")
 
     return metrics_dict, vis_out_dir
 
@@ -538,7 +588,7 @@ def evaluate_standard_track(standard_data, vis_out_dir, num_workers=4):
 
     return metrics_dict
 
-def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
+def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4, min_travel=0.5):
     """Evaluates the 4 stationary metrics and renders the 2x2 comparison overview."""
     n_gt_stat = len([k for k in stationary_data["gt_pose_dict"] if not k.endswith('_trans')])
     n_gen_stat = len([k for k in stationary_data["gen_pose_dict"] if not k.endswith('_trans')])
@@ -642,6 +692,6 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4):
     else:
         print("  [Stationary Track] Generated stationary data is empty (e.g. initial baseline). Omitting distance calculation.")
 
-    plot_stationary_sequence_eval_metrics(stationary_records, stat_distances_df, vis_out_dir)
+    plot_stationary_sequence_eval_metrics(stationary_records, stat_distances_df, vis_out_dir, min_travel=min_travel)
 
     return stat_metrics_logged

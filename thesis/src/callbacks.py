@@ -20,6 +20,7 @@ from thesis.src.utils.pipeline_utils import (
     format_and_convert, 
     evaluate_and_plot_distributions, 
     render_anchor_gifs,
+    without_per_class_label_metrics,
 )
 from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
@@ -522,7 +523,10 @@ class WandBEvaluationCallback(Callback):
             dist_metrics.update(self.selection_tracker.compute(prefix="eval_dist"))
 
             # Keep tracking plot in memory while removing raw scalar physical_realism uploads
-            dist_metrics_filtered = {k: v for k, v in dist_metrics.items() if not k.startswith("physical_realism/")}
+            dist_metrics_filtered = {
+                k: v for k, v in without_per_class_label_metrics(dist_metrics).items()
+                if not k.startswith("physical_realism/")
+            }
             wandb_logs.update(dist_metrics_filtered)
 
             # No stationary generated data at the untrained baseline -> nothing to track yet

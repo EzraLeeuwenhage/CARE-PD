@@ -4,7 +4,7 @@ import torch.nn.functional as F
 
 from thesis.src.generate_prior import generate_label_prior
 from thesis.src.loss import KinematicWeightedPoseLoss
-from thesis.src.utils.pipeline_utils import compute_label_diagnostics
+from thesis.src.utils.pipeline_utils import compute_label_diagnostics, without_per_class_label_metrics
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_backbones import (
     JointBaselineBackbone,
@@ -485,7 +485,8 @@ class JointBaselineModel(ConditionalBaselineModel):
         self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
 
         diagnostics = compute_label_diagnostics(y_true, y_pred, y_prob, num_classes=self.num_classes, prefix="val_labels")
-        for k, v in diagnostics.items():
+        # Per-class scalars are summarized in the label summary figure instead of ~40 separate W&B charts
+        for k, v in without_per_class_label_metrics(diagnostics).items():
             self.log(k, float(v), on_step=False, on_epoch=True)
 
         if not self.trainer.sanity_checking:
