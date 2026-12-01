@@ -45,7 +45,7 @@ def spectra(a):
     x = a - a.mean()
     mag = np.abs(np.fft.rfft(x, n=NFFT))
     amp = 2.0 / len(x) * mag * np.degrees(1.0)
-    power = mag ** 2 / NFFT
+    power = mag**2 / NFFT
     share = power / (power.sum() + 1e-8) * 100.0 / df_hz
     return amp, share
 
@@ -68,18 +68,26 @@ def main():
         share_by_class[s["sev"]].append(shares[int(np.argmax(jit))])
 
     fig, axes = plt.subplots(1, 2, figsize=(6.3, 2.3))
-    panels = [(axes[0], amp_by_class, "amplitude (deg/s)", "(a) worse ankle: amplitude"),
-              (axes[1], share_by_class, "share of power (%/Hz)", "(b) worse wrist: share of power")]
+    panels = [
+        (axes[0], amp_by_class, "amplitude (deg/s)", "(a) worse ankle: amplitude"),
+        (axes[1], share_by_class, "share of power (%/Hz)", "(b) worse wrist: share of power"),
+    ]
     show = f <= 8.0
     for ax, by_class, ylabel, title in panels:
         ax.axvspan(0.5, 3.0, color=BAND_LOW, lw=0, zorder=0)
         ax.axvspan(3.0, 8.0, color=BAND_HIGH, lw=0, zorder=0)
         for c in range(4):
             if by_class[c]:
-                ax.plot(f[show], np.mean(by_class[c], axis=0)[show], color=CLASS_COLORS[c], lw=1.4,
-                        label=f"class {c} (n={len(by_class[c])})", zorder=2)
+                ax.plot(
+                    f[show],
+                    np.mean(by_class[c], axis=0)[show],
+                    color=CLASS_COLORS[c],
+                    lw=1.4,
+                    label=f"class {c} (n={len(by_class[c])})",
+                    zorder=2,
+                )
         ax.set_xlim(0, 8)
-        ax.set_ylim(0, ax.get_ylim()[1] * 1.28)                     # headroom for the band labels
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.28)  # headroom for the band labels
         ax.set_xlabel("frequency (Hz)", fontsize=8)
         ax.set_ylabel(ylabel, fontsize=8)
         ax.set_title(title, fontsize=8.5, color=INK, loc="left")
@@ -96,8 +104,10 @@ def main():
     fig.tight_layout(rect=(0, 0.08, 1, 1))
 
     # the two features per class (mean over sequences), for the caption
-    for name, by_class, mask, integ in (("ankle amplitude area (deg/s*Hz)", amp_by_class, BRADY, "trapz"),
-                                        ("wrist 3-8 Hz share (%)", share_by_class, JITTER, "sum")):
+    for name, by_class, mask, integ in (
+        ("ankle amplitude area (deg/s*Hz)", amp_by_class, BRADY, "trapz"),
+        ("wrist 3-8 Hz share (%)", share_by_class, JITTER, "sum"),
+    ):
         vals = []
         for c in range(4):
             if by_class[c]:

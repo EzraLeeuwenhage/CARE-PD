@@ -28,7 +28,7 @@ INK2, MUTED, GRID, BLUE, SURFACE = "#52514e", "#898781", "#e1e0d9", "#2a78d6", "
 
 
 def find_checkpoint(cfg):
-    ckpts = sorted((Path(cfg['paths']['output_dir']) / "checkpoints").glob("best-*.ckpt"))
+    ckpts = sorted((Path(cfg["paths"]["output_dir"]) / "checkpoints").glob("best-*.ckpt"))
     if not ckpts:
         raise FileNotFoundError(f"No best-*.ckpt in {cfg['paths']['output_dir']}/checkpoints; pass --ckpt")
     return ckpts[-1]
@@ -40,13 +40,15 @@ def to_physical(model, batch, pose, trans):
         pose = model.normalizer.denormalize_pose(pose)
     if model.normalize_trans and model.normalizer is not None:
         trans = model.normalizer.denormalize_trans(trans)
-    if model.root_representation == 'velocity':
-        trans = torch.cumsum(trans, dim=1) + batch['root_pos_0'].unsqueeze(1)
+    if model.root_representation == "velocity":
+        trans = torch.cumsum(trans, dim=1) + batch["root_pos_0"].unsqueeze(1)
     return pose, trans
 
 
 def select(batch, keep):
-    return {k: (v[keep] if torch.is_tensor(v) else [x for x, m in zip(v, keep.tolist()) if m]) for k, v in batch.items()}
+    return {
+        k: (v[keep] if torch.is_tensor(v) else [x for x, m in zip(v, keep.tolist()) if m]) for k, v in batch.items()
+    }
 
 
 def planar_disp(trans):
@@ -59,8 +61,8 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
     from thesis.src.model_backbones import generate_x0
 
     model.eval()
-    min_travel = cfg['windowing']['min_z_travel']
-    num_steps = cfg['sampling']['num_steps']
+    min_travel = cfg["windowing"]["min_z_travel"]
+    num_steps = cfg["sampling"]["num_steps"]
     tracker = SelectionMetricTracker(min_travel=min_travel)
     rng = torch.Generator(device=device).manual_seed(seed)
 
@@ -68,42 +70,59 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
     n_seen = 0
     for batch in test_loader:
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
-        lens = batch['seq_len'].tolist()
-        gt_pose, gt_trans = to_physical(model, batch, batch['pose'], batch['trans'])
+        lens = batch["seq_len"].tolist()
+        gt_pose, gt_trans = to_physical(model, batch, batch["pose"], batch["trans"])
         gt_disp = torch.tensor([planar_disp(gt_trans[i, :l].cpu().numpy()) for i, l in enumerate(lens)])
-        keep = {"stationary": gt_disp < min_travel, "class3": batch['severity'].cpu() == 3,
-                "all": torch.ones_like(gt_disp, dtype=torch.bool)}[subset]
+        keep = {
+            "stationary": gt_disp < min_travel,
+            "class3": batch["severity"].cpu() == 3,
+            "all": torch.ones_like(gt_disp, dtype=torch.bool),
+        }[subset]
         if not keep.any():
             continue
         keep_dev = keep.to(device)
         batch, gt_pose, gt_trans = select(batch, keep_dev), gt_pose[keep_dev], gt_trans[keep_dev]
-        lens = batch['seq_len'].tolist()
-        keys = batch.get('key', [None] * len(lens))
+        lens = batch["seq_len"].tolist()
+        keys = batch.get("key", [None] * len(lens))
 
-        gt_fd = tracker.extract_features([gt_pose[i, :l] for i, l in enumerate(lens)],
-                                         [gt_trans[i, :l] for i, l in enumerate(lens)], device)
+        gt_fd = tracker.extract_features(
+            [gt_pose[i, :l] for i, l in enumerate(lens)], [gt_trans[i, :l] for i, l in enumerate(lens)], device
+        )
         gt_feats += [f for f, _ in gt_fd]
 
         x_0 = generate_x0(
-            {'pose': batch['pose'], 'trans': batch['trans']}, model.prefix_len, model.prior_noise_scale,
-            generator=rng, use_cumsum=model.use_cumsum_prior, normalize_pose=model.normalize_pose,
-            normalize_trans=model.normalize_trans, root_representation=model.root_representation,
+            {"pose": batch["pose"], "trans": batch["trans"]},
+            model.prefix_len,
+            model.prior_noise_scale,
+            generator=rng,
+            use_cumsum=model.use_cumsum_prior,
+            normalize_pose=model.normalize_pose,
+            normalize_trans=model.normalize_trans,
+            root_representation=model.root_representation,
             prior_type=model.prior_type,
         )
         for lab in labels:
-            b = dict(batch, severity=torch.full_like(batch['severity'], lab))
+            b = dict(batch, severity=torch.full_like(batch["severity"], lab))
             gen_pose, gen_trans = model._run_oneshot_inference(b, num_steps, x_0=x_0)
-            gen_fd = tracker.extract_features([gen_pose[i, :l] for i, l in enumerate(lens)],
-                                              [gen_trans[i, :l] for i, l in enumerate(lens)], device)
+            gen_fd = tracker.extract_features(
+                [gen_pose[i, :l] for i, l in enumerate(lens)], [gen_trans[i, :l] for i, l in enumerate(lens)], device
+            )
             gen_feats[lab] += [f for f, _ in gen_fd]
             speed_j = STATIONARY_FEATURES.index("mean_global_walking_speed")
             for i, ((f, d), (gf, gd)) in enumerate(zip(gen_fd, gt_fd)):
-                rows.append({
-                    "seq_id": n_seen + i, "key": keys[i][0] if isinstance(keys[i], (list, tuple)) else keys[i],
-                    "gt_class": int(batch['severity'][i]), "label": lab, "gt_disp_m": gd, "gen_disp_m": d,
-                    "gen_mobile": d >= min_travel, "gt_speed": gf[STATIONARY_IDX[speed_j]],
-                    "gen_speed": f[STATIONARY_IDX[speed_j]],
-                })
+                rows.append(
+                    {
+                        "seq_id": n_seen + i,
+                        "key": keys[i][0] if isinstance(keys[i], (list, tuple)) else keys[i],
+                        "gt_class": int(batch["severity"][i]),
+                        "label": lab,
+                        "gt_disp_m": gd,
+                        "gen_disp_m": d,
+                        "gen_mobile": d >= min_travel,
+                        "gt_speed": gf[STATIONARY_IDX[speed_j]],
+                        "gen_speed": f[STATIONARY_IDX[speed_j]],
+                    }
+                )
         n_seen += len(lens)
     return pd.DataFrame(rows), {k: np.stack(v) for k, v in gen_feats.items()}, np.stack(gt_feats)
 
@@ -112,9 +131,14 @@ def summarize(df, gen_feats, gt_feats, comparator):
     out = []
     for lab, g in gen_feats.items():
         d = df[df.label == lab]
-        row = {"label": lab, "n": len(d), "median_gen_disp_m": d.gen_disp_m.median(),
-               "mean_gen_disp_m": d.gen_disp_m.mean(), "frac_mobile": d.gen_mobile.mean(),
-               "median_gt_disp_m": d.gt_disp_m.median()}
+        row = {
+            "label": lab,
+            "n": len(d),
+            "median_gen_disp_m": d.gen_disp_m.median(),
+            "mean_gen_disp_m": d.gen_disp_m.mean(),
+            "frac_mobile": d.gen_mobile.mean(),
+            "median_gt_disp_m": d.gt_disp_m.median(),
+        }
         for name, j in zip(STATIONARY_FEATURES, STATIONARY_IDX):
             row[f"norm_energy_{name}"] = comparator.compute_standardized_energy(gt_feats[:, j], g[:, j])
         row["norm_energy_mean"] = float(np.nanmean([row[f"norm_energy_{n}"] for n in STATIONARY_FEATURES]))
@@ -146,8 +170,17 @@ def plot(df, summary, min_travel, title, out_path):
     ax.set_ylabel("normalized energy distance")
     # GT noise floor of the stationary track (eval_stationary/Norm_Energy_Noise_Floor of the test pipeline)
     ax.axhline(1.025, color=MUTED, ls="--", lw=1.2)
-    ax.annotate("GT noise floor 1.03", (1.0, 1.025), xycoords=("axes fraction", "data"), xytext=(-3, 2),
-                textcoords="offset points", ha="right", va="bottom", fontsize=8, color=INK2)
+    ax.annotate(
+        "GT noise floor 1.03",
+        (1.0, 1.025),
+        xycoords=("axes fraction", "data"),
+        xytext=(-3, 2),
+        textcoords="offset points",
+        ha="right",
+        va="bottom",
+        fontsize=8,
+        color=INK2,
+    )
     ax.set_ylim(0, summary.norm_energy_mean.max() * 1.15)
     ax.set_title("Distance to GT per label (lower = better)", loc="left", fontweight="bold")
     for a in axes:
@@ -173,8 +206,14 @@ def main():
     out_dir = results_dir("label_counterfactual") / f"{args.run}_{args.subset}"
     if args.replot:
         from thesis.experiments.common import load_protocol_config
-        plot(pd.read_csv(out_dir / "per_sequence.csv"), pd.read_csv(out_dir / "summary.csv"),
-             load_protocol_config(args.config)['windowing']['min_z_travel'], None, out_dir / "label_counterfactual.png")
+
+        plot(
+            pd.read_csv(out_dir / "per_sequence.csv"),
+            pd.read_csv(out_dir / "summary.csv"),
+            load_protocol_config(args.config)["windowing"]["min_z_travel"],
+            None,
+            out_dir / "label_counterfactual.png",
+        )
         print(f"Redrawn: {out_dir}")
         return
 
@@ -188,20 +227,20 @@ def main():
     print(f"[Counterfactual] run={args.run} ckpt={ckpt} subset={args.subset}")
 
     pl.seed_everything(args.seed, workers=True)
-    train_loader = get_dataloader(cfg, mode='train')  # only for the training normalizer
-    cfg['normalizer'] = train_loader.dataset.normalizer
-    test_loader = get_dataloader(cfg, mode='test', normalizer=cfg['normalizer'])
+    train_loader = get_dataloader(cfg, mode="train")  # only for the training normalizer
+    cfg["normalizer"] = train_loader.dataset.normalizer
+    test_loader = get_dataloader(cfg, mode="test", normalizer=cfg["normalizer"])
 
     device = get_device()
     model = ConditionalBaselineModel.load_from_checkpoint(str(ckpt), cfg=cfg, weights_only=False).to(device)
     df, gen_feats, gt_feats = run_counterfactual(model, test_loader, cfg, device, args.subset, seed=args.seed)
-    summary = summarize(df, gen_feats, gt_feats, SelectionMetricTracker(cfg['windowing']['min_z_travel']).comparator)
+    summary = summarize(df, gen_feats, gt_feats, SelectionMetricTracker(cfg["windowing"]["min_z_travel"]).comparator)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_csv(out_dir / "per_sequence.csv", index=False)
     summary.to_csv(out_dir / "summary.csv", index=False)
     print(summary.round(3).to_string(index=False))
-    plot(df, summary, cfg['windowing']['min_z_travel'], None, out_dir / "label_counterfactual.png")
+    plot(df, summary, cfg["windowing"]["min_z_travel"], None, out_dir / "label_counterfactual.png")
     print(f"Saved: {out_dir}")
 
 

@@ -8,14 +8,14 @@ from scipy.spatial.transform import Rotation
 
 
 def plot_sequence_length_distributions(
-    data: Union[dict, pd.DataFrame, object], 
+    data: Union[dict, pd.DataFrame, object],
     out_dir: Union[str, Path],
     labels: dict = None,
     prefix: str = "",
-    dataset_label: str = ""
+    dataset_label: str = "",
 ):
     """Generates sequence length overview and per-class breakdown plots.
-    
+
     Accepts:
       - Dictionary: pose_dict {seq_key: array_of_shape_(T, ...)} with labels {seq_key: int}
       - DataFrame: containing 'length' and 'severity' columns
@@ -31,7 +31,7 @@ def plot_sequence_length_distributions(
     if isinstance(data, dict):
         labels_dict = labels if labels is not None else {}
         for k, v in data.items():
-            if k.endswith('_trans'):
+            if k.endswith("_trans"):
                 continue
             lengths.append(int(v.shape[0]))
             severities.append(int(labels_dict.get(k, 0)))
@@ -77,7 +77,9 @@ def plot_sequence_length_distributions(
     )
     axes[0].axvline(mean_len, color="red", linestyle="--", linewidth=2, label=f"Mean: {mean_len:.1f}")
     axes[0].axvline(median_len, color="green", linestyle=":", linewidth=2, label=f"Median: {median_len:.1f}")
-    axes[0].set_title(f"Distribution of Sequence Lengths (N={total_seqs}){title_suffix}", fontsize=14, fontweight="bold")
+    axes[0].set_title(
+        f"Distribution of Sequence Lengths (N={total_seqs}){title_suffix}", fontsize=14, fontweight="bold"
+    )
     axes[0].set_xlabel("Sequence Length (Frames)", fontsize=12)
     axes[0].set_ylabel("Frequency", fontsize=12)
     axes[0].legend(loc="upper right")
@@ -96,8 +98,11 @@ def plot_sequence_length_distributions(
                 linewidth=2,
             )
         elif len(sub) > 0:
-            axes[1].axvline(sub["length"].iloc[0], color=palette.get(sev, "gray"), 
-                            label=f"Class {sev} (Constant: {sub['length'].iloc[0]})")
+            axes[1].axvline(
+                sub["length"].iloc[0],
+                color=palette.get(sev, "gray"),
+                label=f"Class {sev} (Constant: {sub['length'].iloc[0]})",
+            )
 
     axes[1].set_title(f"Sequence Lengths by Severity Class{title_suffix}", fontsize=14, fontweight="bold")
     axes[1].set_xlabel("Sequence Length (Frames)", fontsize=12)
@@ -145,14 +150,19 @@ def plot_sequence_length_distributions(
     for idx in range(len(classes), 4):
         axes_flat[idx].set_visible(False)
 
-    plt.suptitle(f"Sequence Length Distributions by Severity Class{title_suffix}", fontsize=16, fontweight="bold", y=1.01)
+    plt.suptitle(
+        f"Sequence Length Distributions by Severity Class{title_suffix}", fontsize=16, fontweight="bold", y=1.01
+    )
     plt.tight_layout()
     fig2_path = out_path / f"{prefix}sequence_lengths_by_class.png"
     plt.savefig(fig2_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved 2x2 per-class breakdown plot to: {fig2_path}")
 
-def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, output_dir, show_outliers=False, min_travel=0.5):
+
+def plot_stationary_sequence_eval_metrics(
+    stationary_records, distances_df, output_dir, show_outliers=False, min_travel=0.5
+):
     """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics without severity class separation."""
     df = pd.DataFrame(stationary_records)
     if df.empty:
@@ -178,29 +188,29 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
             "name": "Global Walking Speed",
             "title": "Mean Global Walking Speed (H36M)",
             "ylabel": "Speed (m/s)",
-            "clinical_note": None
+            "clinical_note": None,
         },
         {
             "key": "mean_cadence",
             "name": "Mean Cadence",
             "title": "Mean Cadence (H36M)",
             "ylabel": "Cadence (steps/min)",
-            "clinical_note": None
+            "clinical_note": None,
         },
         {
             "key": "ankle_bradykinesia",
             "name": "Ankle Bradykinesia",
             "title": "Min Ankle Bradykinesia (SMPL)",
             "ylabel": "Physical Amplitude AUC (deg/s·Hz)",
-            "clinical_note": "Lower = More Severe"
+            "clinical_note": "Lower = More Severe",
         },
         {
             "key": "wrist_smoothness_auc",
             "name": "Wrist Smoothness AUC",
             "title": "Max Wrist Jitter Energy (SMPL)",
             "ylabel": "Relative Jitter Energy (%)",
-            "clinical_note": "Higher = More Severe"
-        }
+            "clinical_note": "Higher = More Severe",
+        },
     ]
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 10))
@@ -221,26 +231,26 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
         ordered_labels = [class_label_map[c] for c in raw_classes if c in class_label_map]
 
         sns.boxplot(
-            data=sub_df, 
-            x="Class_Label", 
-            y="Value", 
+            data=sub_df,
+            x="Class_Label",
+            y="Value",
             hue="Source",
-            order=ordered_labels, 
+            order=ordered_labels,
             hue_order=["Ground Truth", "Generated"],
-            palette=palette, 
+            palette=palette,
             showfliers=show_outliers,
-            width=0.35, 
-            ax=ax
+            width=0.35,
+            ax=ax,
         )
 
         if cfg.get("clinical_note"):
-            ax.set_title(f"{cfg['title']}\n[{cfg['clinical_note']}]", fontsize=12, fontweight='bold', pad=25)
+            ax.set_title(f"{cfg['title']}\n[{cfg['clinical_note']}]", fontsize=12, fontweight="bold", pad=25)
         else:
-            ax.set_title(f"{cfg['title']}", fontsize=12, fontweight='bold', pad=25)
+            ax.set_title(f"{cfg['title']}", fontsize=12, fontweight="bold", pad=25)
 
         ax.set_ylabel(cfg["ylabel"], fontsize=11)
         ax.set_xlabel("(Sample sizes: GT / Generated)", fontsize=11)
-        ax.grid(axis='y', linestyle='--', alpha=0.5)
+        ax.grid(axis="y", linestyle="--", alpha=0.5)
 
         # Plot single unified distance badge
         if distances_df is not None and not distances_df.empty and not sub_df[sub_df["Source"] == "Generated"].empty:
@@ -250,63 +260,69 @@ def plot_stationary_sequence_eval_metrics(stationary_records, distances_df, outp
 
             x_ticks = [l.get_text() for l in ax.get_xticklabels()]
             for x_idx, label_text in enumerate(x_ticks):
-                sev_name = label_text.split('\n')[0]
-                match = distances_df[(distances_df['Severity'].astype(str) == sev_name) & 
-                                     (distances_df['Metric'] == cfg["name"])]
+                sev_name = label_text.split("\n")[0]
+                match = distances_df[
+                    (distances_df["Severity"].astype(str) == sev_name) & (distances_df["Metric"] == cfg["name"])
+                ]
                 if not match.empty:
-                    energy = match.iloc[0]['Norm_Energy']
-                    floor = match.iloc[0]['Norm_Energy_Noise_Floor']
+                    energy = match.iloc[0]["Norm_Energy"]
+                    floor = match.iloc[0]["Norm_Energy_Noise_Floor"]
                     if np.isnan(energy):
                         badge_text = "NE: N/A"
                     else:
-                        badge_text = f"NE: {energy:.2f}\nfloor: {floor:.2f}" if not np.isnan(floor) else f"NE: {energy:.2f}"
+                        badge_text = (
+                            f"NE: {energy:.2f}\nfloor: {floor:.2f}" if not np.isnan(floor) else f"NE: {energy:.2f}"
+                        )
                     ax.text(
-                        x_idx, y_max_auto + (y_range * 0.10), badge_text,
-                        ha='center', va='bottom', fontsize=9.5, fontweight='bold',
-                        bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.25', alpha=0.9)
+                        x_idx,
+                        y_max_auto + (y_range * 0.10),
+                        badge_text,
+                        ha="center",
+                        va="bottom",
+                        fontsize=9.5,
+                        fontweight="bold",
+                        bbox=dict(facecolor="#f0f2f5", edgecolor="#777777", boxstyle="round,pad=0.25", alpha=0.9),
                     )
 
         if ax.get_legend() is not None:
             ax.get_legend().remove()
 
     handles, labels = axes_flat[0].get_legend_handles_labels()
-    fig.legend(
-        handles, labels, 
-        title="Data Source", 
-        bbox_to_anchor=(1.01, 0.5), 
-        loc="center left", 
-        borderaxespad=0
-    )
+    fig.legend(handles, labels, title="Data Source", bbox_to_anchor=(1.01, 0.5), loc="center left", borderaxespad=0)
 
     fig.suptitle(
-        f"Stationary Gait Pathology Profile (Displacement < {min_travel:g}m)",
-        fontsize=15, fontweight='bold', y=0.98
+        f"Stationary Gait Pathology Profile (Displacement < {min_travel:g}m)", fontsize=15, fontweight="bold", y=0.98
     )
     plt.tight_layout()
     save_path = out_dir / "stationary_pathology_overview_comparison.png"
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
+    plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved Stationary Overview Dashboard to: {save_path}")
+
 
 def plot_physical_realism_tracking(val_epochs, floating_gt, floating_gen, foot_disp_gt, foot_disp_gen, out_dir):
     """Generates a Matplotlib tracked history plot over all epochs."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    axes[0].plot(val_epochs, floating_gt, color='cornflowerblue', linestyle='--', linewidth=2.5, label='Ground Truth Baseline')
-    axes[0].plot(val_epochs, floating_gen, color='salmon', linestyle='-', linewidth=2.5, label='Generated Model')
-    axes[0].set_title("Floating over Epochs", fontsize=13, fontweight='bold')
-    axes[0].set_xlabel("Epoch", fontweight='bold')
-    axes[0].set_ylabel("Mean Floating (m)", fontweight='bold')
+    axes[0].plot(
+        val_epochs, floating_gt, color="cornflowerblue", linestyle="--", linewidth=2.5, label="Ground Truth Baseline"
+    )
+    axes[0].plot(val_epochs, floating_gen, color="salmon", linestyle="-", linewidth=2.5, label="Generated Model")
+    axes[0].set_title("Floating over Epochs", fontsize=13, fontweight="bold")
+    axes[0].set_xlabel("Epoch", fontweight="bold")
+    axes[0].set_ylabel("Mean Floating (m)", fontweight="bold")
     axes[0].legend()
-    axes[0].grid(True, linestyle='--', alpha=0.6)
+    axes[0].grid(True, linestyle="--", alpha=0.6)
 
-    axes[1].plot(val_epochs, foot_disp_gt, color='cornflowerblue', linestyle='--', linewidth=2.5, label='Ground Truth Baseline')
-    axes[1].plot(val_epochs, foot_disp_gen, color='salmon', linestyle='-', linewidth=2.5, label='Generated Model')
-    axes[1].set_title("Foot Displacement (Skating) over Epochs", fontsize=13, fontweight='bold')
-    axes[1].set_xlabel("Epoch", fontweight='bold')
-    axes[1].set_ylabel("Mean Displacement (m)", fontweight='bold')
+    axes[1].plot(
+        val_epochs, foot_disp_gt, color="cornflowerblue", linestyle="--", linewidth=2.5, label="Ground Truth Baseline"
+    )
+    axes[1].plot(val_epochs, foot_disp_gen, color="salmon", linestyle="-", linewidth=2.5, label="Generated Model")
+    axes[1].set_title("Foot Displacement (Skating) over Epochs", fontsize=13, fontweight="bold")
+    axes[1].set_xlabel("Epoch", fontweight="bold")
+    axes[1].set_ylabel("Mean Displacement (m)", fontweight="bold")
     axes[1].legend()
-    axes[1].grid(True, linestyle='--', alpha=0.6)
+    axes[1].grid(True, linestyle="--", alpha=0.6)
 
     plt.tight_layout()
     tracking_path = Path(out_dir) / "physical_realism_tracking.png"
@@ -315,16 +331,32 @@ def plot_physical_realism_tracking(val_epochs, floating_gt, floating_gen, foot_d
 
     return tracking_path
 
+
 def plot_stationary_norm_energy_tracking(val_epochs, energy_hist, noise_floor_hist, out_dir):
     """Tracks the stationary normalized energy distance over eval epochs against its GT-vs-GT noise floor (dashed)."""
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.plot(val_epochs, energy_hist, color='salmon', linestyle='-', linewidth=2.5, marker='o', label='Norm. energy distance (GT vs Generated)')
-    ax.plot(val_epochs, noise_floor_hist, color='cornflowerblue', linestyle='--', linewidth=2.5, label='Noise floor (GT vs GT halves)')
-    ax.set_title("Stationary Normalized Energy Distance over Epochs", fontsize=13, fontweight='bold')
-    ax.set_xlabel("Epoch", fontweight='bold')
-    ax.set_ylabel("Normalized Energy Distance (mean of 4 metrics)", fontweight='bold')
+    ax.plot(
+        val_epochs,
+        energy_hist,
+        color="salmon",
+        linestyle="-",
+        linewidth=2.5,
+        marker="o",
+        label="Norm. energy distance (GT vs Generated)",
+    )
+    ax.plot(
+        val_epochs,
+        noise_floor_hist,
+        color="cornflowerblue",
+        linestyle="--",
+        linewidth=2.5,
+        label="Noise floor (GT vs GT halves)",
+    )
+    ax.set_title("Stationary Normalized Energy Distance over Epochs", fontsize=13, fontweight="bold")
+    ax.set_xlabel("Epoch", fontweight="bold")
+    ax.set_ylabel("Normalized Energy Distance (mean of 4 metrics)", fontweight="bold")
     ax.legend()
-    ax.grid(True, linestyle='--', alpha=0.6)
+    ax.grid(True, linestyle="--", alpha=0.6)
 
     plt.tight_layout()
     tracking_path = Path(out_dir) / "stationary_norm_energy_tracking.png"
@@ -332,6 +364,7 @@ def plot_stationary_norm_energy_tracking(val_epochs, energy_hist, noise_floor_hi
     plt.close()
 
     return tracking_path
+
 
 def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
     """Extracts unwrapped 1D Euler angles (in degrees) for a joint along a given axis."""
@@ -354,6 +387,7 @@ def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
     unwrapped_rad = np.unwrap(np.radians(euler_deg[:, axis_idx]))
     return np.degrees(unwrapped_rad)
 
+
 from thesis.src.walking_strata import REPORT_NAMES as STRATA_DISPLAY  # report names
 
 
@@ -362,9 +396,15 @@ def plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, pref
     anchor), time in seconds, observed frames shaded, AR window boundaries dotted."""
     J = {"R_Hip": 2, "L_Hip": 1, "R_Knee": 5, "L_Knee": 4}
     signals = [(gt_trans[:, 2] - gt_trans[0, 2], gen_trans[:, 2] - gen_trans[0, 2], "forward\ndistance (m)")]
-    for name, label in (("R_Hip", "right hip\nflexion (deg)"), ("L_Hip", "left hip\nflexion (deg)"),
-                        ("R_Knee", "right knee\nflexion (deg)"), ("L_Knee", "left knee\nflexion (deg)")):
-        signals.append((extract_joint_euler_1d(gt_pose, J[name], 0), extract_joint_euler_1d(gen_pose, J[name], 0), label))
+    for name, label in (
+        ("R_Hip", "right hip\nflexion (deg)"),
+        ("L_Hip", "left hip\nflexion (deg)"),
+        ("R_Knee", "right knee\nflexion (deg)"),
+        ("L_Knee", "left knee\nflexion (deg)"),
+    ):
+        signals.append(
+            (extract_joint_euler_1d(gt_pose, J[name], 0), extract_joint_euler_1d(gen_pose, J[name], 0), label)
+        )
     t = np.arange(gt_pose.shape[0]) / fps
     fig, axes = plt.subplots(len(signals), 1, figsize=(6.3, 6.6), sharex=True)
     for ax, (gt_sig, gen_sig, ylabel) in zip(axes, signals):
@@ -387,8 +427,9 @@ def plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, pref
     return out_path
 
 
-def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, sev_label, out_path, paper=False,
-                              seams=()):
+def plot_anchor_kinematics_1d(
+    gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, sev_label, out_path, paper=False, seams=()
+):
     """Generates a 5-panel stacked plot comparing GT and Generated 1D kinematics."""
     if paper:
         return plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, out_path, seams)
@@ -398,7 +439,7 @@ def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len
         "R_Knee": 5,
         "L_Knee": 4,
     }
-    
+
     t_frames = np.arange(gt_pose.shape[0])
 
     gt_z = gt_trans[:, 2] - gt_trans[0, 2]
@@ -406,29 +447,51 @@ def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len
 
     signals = [
         (gt_z, gen_z, "Root Z Travel (m)", "Forward Travel (Z-axis)"),
-        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Hip"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Hip"], 0), "R_Hip Flexion (deg)", "Right Hip (X-Euler)"),
-        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Hip"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Hip"], 0), "L_Hip Flexion (deg)", "Left Hip (X-Euler)"),
-        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Knee"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Knee"], 0), "R_Knee Flexion (deg)", "Right Knee (X-Euler)"),
-        (extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Knee"], 0), extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Knee"], 0), "L_Knee Flexion (deg)", "Left Knee (X-Euler)"),
+        (
+            extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Hip"], 0),
+            extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Hip"], 0),
+            "R_Hip Flexion (deg)",
+            "Right Hip (X-Euler)",
+        ),
+        (
+            extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Hip"], 0),
+            extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Hip"], 0),
+            "L_Hip Flexion (deg)",
+            "Left Hip (X-Euler)",
+        ),
+        (
+            extract_joint_euler_1d(gt_pose, JOINTS_MAP["R_Knee"], 0),
+            extract_joint_euler_1d(gen_pose, JOINTS_MAP["R_Knee"], 0),
+            "R_Knee Flexion (deg)",
+            "Right Knee (X-Euler)",
+        ),
+        (
+            extract_joint_euler_1d(gt_pose, JOINTS_MAP["L_Knee"], 0),
+            extract_joint_euler_1d(gen_pose, JOINTS_MAP["L_Knee"], 0),
+            "L_Knee Flexion (deg)",
+            "Left Knee (X-Euler)",
+        ),
     ]
 
     fig, axes = plt.subplots(5, 1, figsize=(13, 11), sharex=True)
-    fig.suptitle(f"Kinematic 1D Profiles (GT vs. Generated) | Anchor: {sev_label}", fontsize=13, fontweight='bold', y=0.99)
+    fig.suptitle(
+        f"Kinematic 1D Profiles (GT vs. Generated) | Anchor: {sev_label}", fontsize=13, fontweight="bold", y=0.99
+    )
 
     for ax, (gt_sig, gen_sig, ylabel, subtitle) in zip(axes, signals):
-        ax.plot(t_frames, gt_sig, color='cornflowerblue', linewidth=2.0, label='Ground Truth')
-        ax.plot(t_frames, gen_sig, color='salmon', linestyle='--', linewidth=2.0, label='Generated')
-        ax.axvspan(0, prefix_len, color='gray', alpha=0.18, label='Prefix Horizon (15f)')
-        ax.axvline(prefix_len, color='black', linestyle=':', linewidth=1.2)
-        ax.set_ylabel(ylabel, fontsize=10, fontweight='bold')
-        ax.set_title(subtitle, fontsize=10, loc='left', pad=4)
-        ax.grid(True, linestyle='--', alpha=0.5)
+        ax.plot(t_frames, gt_sig, color="cornflowerblue", linewidth=2.0, label="Ground Truth")
+        ax.plot(t_frames, gen_sig, color="salmon", linestyle="--", linewidth=2.0, label="Generated")
+        ax.axvspan(0, prefix_len, color="gray", alpha=0.18, label="Prefix Horizon (15f)")
+        ax.axvline(prefix_len, color="black", linestyle=":", linewidth=1.2)
+        ax.set_ylabel(ylabel, fontsize=10, fontweight="bold")
+        ax.set_title(subtitle, fontsize=10, loc="left", pad=4)
+        ax.grid(True, linestyle="--", alpha=0.5)
 
-    axes[-1].set_xlabel("Frame Index (30 FPS)", fontsize=11, fontweight='bold')
+    axes[-1].set_xlabel("Frame Index (30 FPS)", fontsize=11, fontweight="bold")
     axes[0].legend(loc="upper left", framealpha=0.85)
 
     plt.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path, dpi=200, bbox_inches='tight')
+    plt.savefig(out_path, dpi=200, bbox_inches="tight")
     plt.close(fig)
     return out_path

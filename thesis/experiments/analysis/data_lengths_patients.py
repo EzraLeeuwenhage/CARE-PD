@@ -24,7 +24,7 @@ from thesis.experiments.analysis.dataset_overview import build_table
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 PALETTE = {0: "#5b8def", 1: "#f28e2b", 2: "#59a14f", 3: "#e15759"}
-CLASS_BARS = ["#86b6ef", "#3987e5", "#0d366b"]            # sequences, recordings, patients
+CLASS_BARS = ["#86b6ef", "#3987e5", "#0d366b"]  # sequences, recordings, patients
 SURFACE, XMAX, CUT = "#fcfcfb", 400, 200
 
 
@@ -41,14 +41,24 @@ def main():
     out = results_dir("dataset_overview")
     sns.set_theme(style="whitegrid")
     n = len(df)
-    print(f"{n} sequences (removed {n_short} shorter than 60 frames); beyond {XMAX} frames: {(df.frames > XMAX).sum()}; "
-          f"longer than {CUT}: {(df.frames > CUT).sum()} ({(df.frames > CUT).mean():.1%}); per class: "
-          f"{df.groupby('class').apply(lambda d: round((d.frames > CUT).mean(), 2)).to_dict()}")
+    print(
+        f"{n} sequences (removed {n_short} shorter than 60 frames); beyond {XMAX} frames: {(df.frames > XMAX).sum()}; "
+        f"longer than {CUT}: {(df.frames > CUT).sum()} ({(df.frames > CUT).mean():.1%}); per class: "
+        f"{df.groupby('class').apply(lambda d: round((d.frames > CUT).mean(), 2)).to_dict()}"
+    )
 
     # ---- overview
     fig, ax = plt.subplots(figsize=(6.3, 3.0))
-    sns.histplot(df.frames, kde=True, ax=ax, color="#7ea4e0", edgecolor="black", binwidth=10, binrange=(60, XMAX),
-                 line_kws={"linewidth": 2, "color": "#2c64b5"})
+    sns.histplot(
+        df.frames,
+        kde=True,
+        ax=ax,
+        color="#7ea4e0",
+        edgecolor="black",
+        binwidth=10,
+        binrange=(60, XMAX),
+        line_kws={"linewidth": 2, "color": "#2c64b5"},
+    )
     ax.axvline(df.frames.mean(), color="red", linestyle="--", linewidth=2, label=f"mean: {df.frames.mean():.0f}")
     ax.axvline(df.frames.median(), color="green", linestyle=":", linewidth=2, label=f"median: {df.frames.median():.0f}")
     ax.axvline(CUT, color="black", linestyle="-", linewidth=1.2, label=f"cut: {CUT} frames")
@@ -64,8 +74,17 @@ def main():
     fig, axes = plt.subplots(2, 2, figsize=(6.3, 4.8))
     for c, ax in zip(range(4), axes.flat):
         d = df[df["class"] == c].frames
-        sns.histplot(d, kde=len(d) > 30, ax=ax, color=PALETTE[c], edgecolor="black", binwidth=10, binrange=(60, XMAX),
-                     alpha=0.45, line_kws={"linewidth": 2})
+        sns.histplot(
+            d,
+            kde=len(d) > 30,
+            ax=ax,
+            color=PALETTE[c],
+            edgecolor="black",
+            binwidth=10,
+            binrange=(60, XMAX),
+            alpha=0.45,
+            line_kws={"linewidth": 2},
+        )
         ax.axvline(d.mean(), color="red", linestyle="--", linewidth=1.8, label=f"mean: {d.mean():.0f}")
         ax.axvline(d.median(), color="green", linestyle=":", linewidth=1.8, label=f"median: {d.median():.0f}")
         ax.axvline(CUT, color="black", linestyle="-", linewidth=1.0)
@@ -79,8 +98,9 @@ def main():
     plt.close(fig)
 
     # ---- patient spread
-    g = df.groupby("class").agg(sequences=("key", "size"), recordings=("recording", "nunique"),
-                                patients=("patient", "nunique"))
+    g = df.groupby("class").agg(
+        sequences=("key", "size"), recordings=("recording", "nunique"), patients=("patient", "nunique")
+    )
     print(g)
     fig, ax = plt.subplots(figsize=(4.6, 3.2))
     w = 0.26

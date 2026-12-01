@@ -31,17 +31,21 @@ from pathlib import Path
 import numpy as np
 
 STRATA = ["Steady_Mobile", "Gait_Initiation", "Mixed_Oscillation", "Sustained_Shuffling", "Strictly_Stationary"]
-REPORT_NAMES = {"Steady_Mobile": "steady walking", "Gait_Initiation": "gait initiation",
-                "Mixed_Oscillation": "variable gait", "Sustained_Shuffling": "shuffling",
-                "Strictly_Stationary": "stationary"}
+REPORT_NAMES = {
+    "Steady_Mobile": "steady walking",
+    "Gait_Initiation": "gait initiation",
+    "Mixed_Oscillation": "variable gait",
+    "Sustained_Shuffling": "shuffling",
+    "Strictly_Stationary": "stationary",
+}
 
 FPS = 30
-PREFIX_LEN = 15            # observed frames (0.5 s)
-SMOOTH_WINDOW = 15         # 0.5 s moving average of the planar root speed
-EVAL_LEN = 200             # evaluated window
-MIN_TRAVEL = 0.65          # m over EVAL_LEN frames: stationary evaluation track (windowing.min_z_travel)
-V_STAT = 0.131             # m/s, standing / postural sway ceiling (freeze detection)
-V_SHUFFLE_MAX = 0.620      # m/s, shuffling ceiling
+PREFIX_LEN = 15  # observed frames (0.5 s)
+SMOOTH_WINDOW = 15  # 0.5 s moving average of the planar root speed
+EVAL_LEN = 200  # evaluated window
+MIN_TRAVEL = 0.65  # m over EVAL_LEN frames: stationary evaluation track (windowing.min_z_travel)
+V_STAT = 0.131  # m/s, standing / postural sway ceiling (freeze detection)
+V_SHUFFLE_MAX = 0.620  # m/s, shuffling ceiling
 LABEL_FILE = Path("thesis/data/metadata/walking_strata_labels_200f.json")
 
 
@@ -105,9 +109,19 @@ def classify(trans, min_travel=MIN_TRAVEL, prefix_len=PREFIX_LEN):
     mid = v[w_edge:-w_edge] if T > 2 * w_edge else np.array([])
     freeze_run = longest_run(mid < max(V_STAT * 1.5, 0.45 * mean_v)) if len(mid) else 0
     heading = heading_change_deg(trans, prefix_len) if T > prefix_len else 0.0
-    stats = {"frames": T, "net_disp": net_disp, "mean_v": mean_v, "prefix_v": prefix_v, "early_v": early_v,
-             "delta_v_init": peak_v - prefix_v, "slope": slope, "cv_v": cv_v, "tortuosity": tortuosity,
-             "mid_freeze_run": freeze_run, "heading_dev_deg": heading}
+    stats = {
+        "frames": T,
+        "net_disp": net_disp,
+        "mean_v": mean_v,
+        "prefix_v": prefix_v,
+        "early_v": early_v,
+        "delta_v_init": peak_v - prefix_v,
+        "slope": slope,
+        "cv_v": cv_v,
+        "tortuosity": tortuosity,
+        "mid_freeze_run": freeze_run,
+        "heading_dev_deg": heading,
+    }
 
     if net_disp < min_travel:
         return "Strictly_Stationary", stats
@@ -141,6 +155,7 @@ def label_recordings(trans_by_key, min_travel=MIN_TRAVEL):
 def load_root_positions(npz_path="thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"):
     """{base key: canonical root positions (T, 3)} of every PD-GaM recording, as the dataloader reads them."""
     from thesis.src.dataloader import normalize_clip_key
+
     data = np.load(npz_path, allow_pickle=True)
     out = {}
     for k in data.files:
@@ -153,12 +168,16 @@ def load_root_positions(npz_path="thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_
 
 def check_label_file(key_to_stratum, trans_by_key, min_travel=MIN_TRAVEL):
     """Raise when a label file disagrees with the rule on any recording it shares with trans_by_key."""
-    bad = [(k, key_to_stratum[k], classify_eval_window(t, min_travel))
-           for k, t in trans_by_key.items() if k in key_to_stratum
-           and key_to_stratum[k] != classify_eval_window(t, min_travel)]
+    bad = [
+        (k, key_to_stratum[k], classify_eval_window(t, min_travel))
+        for k, t in trans_by_key.items()
+        if k in key_to_stratum and key_to_stratum[k] != classify_eval_window(t, min_travel)
+    ]
     if bad:
-        raise RuntimeError(f"Walking strata label file disagrees with the rule on {len(bad)} recordings, e.g. {bad[:3]}."
-                           f" Rerun: python -m thesis.src.walking_strata")
+        raise RuntimeError(
+            f"Walking strata label file disagrees with the rule on {len(bad)} recordings, e.g. {bad[:3]}."
+            f" Rerun: python -m thesis.src.walking_strata"
+        )
 
 
 def main():

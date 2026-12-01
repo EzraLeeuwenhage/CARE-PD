@@ -44,9 +44,9 @@ MAIN_PROTOCOL = {
     "training.alpha_label": 0.05,  # only used by the joint model; overridden by --alpha_label
     # Skips optimizer steps with a gradient spike (no-op in a run without spikes) and stops a diverged run
     "training.grad_spike_factor": 10.0,
-    "training.wandb_eval_points": 3,             # anchor plots at the start, halfway and at the end
-    "training.paper_figures": True,              # anchor plots and GIFs ready for the thesis
-    "training.checkpoint_every_n_steps": 10_000, # weights at 10k, 20k, ... for figures of the model during training
+    "training.wandb_eval_points": 3,  # anchor plots at the start, halfway and at the end
+    "training.paper_figures": True,  # anchor plots and GIFs ready for the thesis
+    "training.checkpoint_every_n_steps": 10_000,  # weights at 10k, 20k, ... for figures of the model during training
 }
 MAIN_RUNS = {
     "cond_oneshot": {},
@@ -68,8 +68,11 @@ SWEEP_ALPHAS = (0.005, 0.01, 0.025, 0.05, 0.15)
 SWEEP_SEEDS = (0, 1, 2)
 # Seed-major order, so an interrupted sweep still has complete seeds. Seed 0 keeps the original names (alpha_0.01);
 # :g keeps 0.005 / 0.025 distinct
-SWEEP_RUNS = {f"alpha_{a:g}" + (f"_s{s}" if s else ""): {"training.alpha_label": a, "training.seed": s}
-              for s in SWEEP_SEEDS for a in SWEEP_ALPHAS}
+SWEEP_RUNS = {
+    f"alpha_{a:g}" + (f"_s{s}" if s else ""): {"training.alpha_label": a, "training.seed": s}
+    for s in SWEEP_SEEDS
+    for a in SWEEP_ALPHAS
+}
 
 GROUPS = {"main": (MAIN_RUNS, MAIN_PROTOCOL), "sweep": (SWEEP_RUNS, SWEEP_PROTOCOL)}
 # Smoke: the epoch-based smoke budget of run_ablation, so the step budget must be off
@@ -84,7 +87,7 @@ def build_main_cfg(base_cfg, name, smoke=False, alpha_label=None):
     runs, protocol = GROUPS[group_of(name)]
     cfg = build_cfg(base_cfg, name, smoke, runs=runs, protocol=protocol, run_prefix=RUN_PREFIX, wandb_group=WANDB_GROUP)
     if alpha_label is not None and name == "joint_oneshot":
-        cfg['training']['alpha_label'] = alpha_label
+        cfg["training"]["alpha_label"] = alpha_label
     if smoke:
         apply_overrides(cfg, SMOKE_EXTRA)
     return cfg
@@ -95,12 +98,17 @@ def main():
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--name", choices=sorted({**MAIN_RUNS, **SWEEP_RUNS}))
     parser.add_argument("--group", choices=sorted(GROUPS), help="Run every run of a group, each in its own process")
-    parser.add_argument("--alpha_label", type=float, default=None, help="alpha_label for joint_oneshot (from the sweep)")
+    parser.add_argument(
+        "--alpha_label", type=float, default=None, help="alpha_label for joint_oneshot (from the sweep)"
+    )
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="Tiny end-to-end check, writes to separate '-smoke' dirs")
-    parser.add_argument("--resume_from", default=None,
-                        help="Continue --name from this checkpoint with its optimizer/scheduler/epoch state, e.g. after "
-                             "a divergence. 'best' = checkpoints/best-*.ckpt. The diverged last.ckpt is renamed.")
+    parser.add_argument(
+        "--resume_from",
+        default=None,
+        help="Continue --name from this checkpoint with its optimizer/scheduler/epoch state, e.g. after "
+        "a divergence. 'best' = checkpoints/best-*.ckpt. The diverged last.ckpt is renamed.",
+    )
     args = parser.parse_args()
 
     base_cfg = load_config(args.config)
@@ -118,7 +126,15 @@ def main():
                 print(f"[Main] Skipping '{name}' (finished)")
                 continue
             print(f"\n[Main] ===== {name} =====")
-            cmd = [sys.executable, "-m", "thesis.experiments.main_runs.run_main", "--name", name, "--config", args.config]
+            cmd = [
+                sys.executable,
+                "-m",
+                "thesis.experiments.main_runs.run_main",
+                "--name",
+                name,
+                "--config",
+                args.config,
+            ]
             if args.alpha_label is not None:
                 cmd += ["--alpha_label", str(args.alpha_label)]
             subprocess.run(cmd + (["--smoke"] if args.smoke else []), check=False)
@@ -131,17 +147,20 @@ def main():
     if args.resume_from:
         set_explicit_resume(cfg, args.resume_from)
     from thesis.src.run_pipeline import main as run_pipeline_main  # heavy imports only when training
+
     run_pipeline_main(cfg)
 
 
 def set_explicit_resume(cfg, resume_from):
     """Resume from a chosen checkpoint (full trainer state) in a new W&B run; W&B cannot log steps that go backwards.
     last.ckpt is renamed, so a later auto-resume continues the new attempt and never the diverged one."""
-    ckpt_dir = Path(cfg['paths']['output_dir']) / "checkpoints"
+    ckpt_dir = Path(cfg["paths"]["output_dir"]) / "checkpoints"
     if resume_from == "best":
         candidates = sorted(ckpt_dir.glob("best-*.ckpt"))
         if len(candidates) != 1:
-            raise FileNotFoundError(f"[Main] Expected one best-*.ckpt in {ckpt_dir}, found {[c.name for c in candidates]}")
+            raise FileNotFoundError(
+                f"[Main] Expected one best-*.ckpt in {ckpt_dir}, found {[c.name for c in candidates]}"
+            )
         ckpt = candidates[0]
     else:
         ckpt = Path(resume_from)
@@ -154,7 +173,7 @@ def set_explicit_resume(cfg, resume_from):
         # A disconnect before the first new checkpoint then auto-resumes from here, not from scratch
         shutil.copy2(ckpt, last)
         print(f"[Main] Kept the old last.ckpt as last_before_resume.ckpt; last.ckpt = {ckpt.name}")
-    cfg['training'].update(resume_checkpoint=str(ckpt), resume_trainer_state=True, resume_wandb_id=None)
+    cfg["training"].update(resume_checkpoint=str(ckpt), resume_trainer_state=True, resume_wandb_id=None)
     print(f"[Main] Resuming from {ckpt}")
 
 

@@ -34,8 +34,12 @@ LABELS_JSON = Path("thesis/data/metadata/pd_gam_labels.json")
 MIN_FRAMES = 60
 
 ALL_STRATA = [
-    "Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling",
-    "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"
+    "Steady_Mobile",
+    "Strictly_Stationary",
+    "Sustained_Shuffling",
+    "Mixed_Oscillation",
+    "Gait_Termination",
+    "Gait_Initiation",
 ]
 SPLIT_CANDIDATES = [(0.1, 0.2), (0.2, 0.2), (0.15, 0.15)]
 SHARED_EVAL_SEVERITIES = (3,)  # test sequences of these classes are also copied into eval
@@ -60,14 +64,21 @@ def print_patient_table(keys, key_to_stratum, key_to_sev):
     print("=" * 100)
     print(f"PATIENT-LEVEL DATASET SUMMARY (Patients: {len(patient_to_seqs)} | Sequences >= {MIN_FRAMES}f: {len(keys)})")
     print("=" * 100)
-    print(f"{'PID':>4} {'Seqs':>5} | {'Sev0':>4} {'Sev1':>4} {'Sev2':>4} {'Sev3':>4} | " + " ".join(f"{s[:8]:>8}" for s in ALL_STRATA))
+    print(
+        f"{'PID':>4} {'Seqs':>5} | {'Sev0':>4} {'Sev1':>4} {'Sev2':>4} {'Sev3':>4} | "
+        + " ".join(f"{s[:8]:>8}" for s in ALL_STRATA)
+    )
     print("-" * 100)
     for p in sorted(patient_to_seqs):
         ks = patient_to_seqs[p]
         sev_c = Counter(key_to_sev.get(normalize_clip_key(k), 0) for k in ks)
         str_c = Counter(key_to_stratum.get(normalize_clip_key(k), "Steady_Mobile") for k in ks)
-        print(f"{p:>4} {len(ks):>5} | " + " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4)) + " | "
-              + " ".join(f"{str_c.get(s, 0):>8}" for s in ALL_STRATA))
+        print(
+            f"{p:>4} {len(ks):>5} | "
+            + " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
+            + " | "
+            + " ".join(f"{str_c.get(s, 0):>8}" for s in ALL_STRATA)
+        )
     print("=" * 100 + "\n")
 
 
@@ -78,7 +89,12 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
     for eval_split, test_split in SPLIT_CANDIDATES:
         with contextlib.redirect_stdout(io.StringIO()):
             split_keys, stats = compute_patient_stratified_splits(
-                keys, key_to_stratum, key_to_sev, eval_split=eval_split, test_split=test_split, seed=seed,
+                keys,
+                key_to_stratum,
+                key_to_sev,
+                eval_split=eval_split,
+                test_split=test_split,
+                seed=seed,
                 eval_shared_severities=SHARED_EVAL_SEVERITIES,
             )
         print(f"\n eval={eval_split:.2f} test={test_split:.2f} (train={1 - eval_split - test_split:.2f})")
@@ -88,7 +104,9 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
             str_c = Counter(key_to_stratum.get(normalize_clip_key(k), "Steady_Mobile") for k in ks)
             sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
             rare_str = " ".join(f"{s[:8]}={str_c.get(s, 0):<3}" for s in ALL_STRATA[1:])
-            print(f"  {s_name.upper():<5} | {len(stats[s_name]['patients']):>2} pts {len(ks):>5} seqs | sev {sev_str} | {rare_str}")
+            print(
+                f"  {s_name.upper():<5} | {len(stats[s_name]['patients']):>2} pts {len(ks):>5} seqs | sev {sev_str} | {rare_str}"
+            )
             print(f"        patients: {', '.join(stats[s_name]['patients'])}")
     print()
 
@@ -96,12 +114,14 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
 def verify_dataset_splits(cfg, key_to_sev):
     """Instantiates the real datasets for each generation mode and checks cross-split patient leakage."""
     print("=" * 100)
-    print(f"DATASET LEAKAGE CHECK (eval_split={cfg['training'].get('eval_split')}, test_split={cfg['training'].get('test_split')})")
+    print(
+        f"DATASET LEAKAGE CHECK (eval_split={cfg['training'].get('eval_split')}, test_split={cfg['training'].get('test_split')})"
+    )
     print("=" * 100)
     for gen_mode in ["ar_rollout", "one_shot"]:
         mode_cfg = copy.deepcopy(cfg)
-        mode_cfg['model']['generation_mode'] = gen_mode
-        mode_cfg['data']['normalize'] = mode_cfg['data']['normalize_pose'] = mode_cfg['data']['normalize_trans'] = False
+        mode_cfg["model"]["generation_mode"] = gen_mode
+        mode_cfg["data"]["normalize"] = mode_cfg["data"]["normalize_pose"] = mode_cfg["data"]["normalize_trans"] = False
 
         split_keys = {}
         with contextlib.redirect_stdout(io.StringIO()):
@@ -112,26 +132,30 @@ def verify_dataset_splits(cfg, key_to_sev):
                     train_strata_file = Path(ds.strata_labels_path).name
 
         # Strict check; the only allowed eval/test overlap is the declared shared-severity test sequences
-        shared_sevs = tuple(cfg['training'].get('eval_shared_test_severities', []))
-        overlap = set(split_keys['eval']) & set(split_keys['test'])
-        expected_overlap = {
-            k for k in split_keys['test'] if key_to_sev.get(normalize_clip_key(k), 0) in shared_sevs
-        }
+        shared_sevs = tuple(cfg["training"].get("eval_shared_test_severities", []))
+        overlap = set(split_keys["eval"]) & set(split_keys["test"])
+        expected_overlap = {k for k in split_keys["test"] if key_to_sev.get(normalize_clip_key(k), 0) in shared_sevs}
         assert overlap == expected_overlap, "Eval/test overlap differs from the declared shared severities"
-        verify_no_patient_leakage({
-            'train': split_keys['train'],
-            'eval': [k for k in split_keys['eval'] if k not in overlap],
-            'test': split_keys['test'],
-        })
-        assert not ({extract_patient_id(k) for k in overlap} & {extract_patient_id(k) for k in split_keys['train']})
+        verify_no_patient_leakage(
+            {
+                "train": split_keys["train"],
+                "eval": [k for k in split_keys["eval"] if k not in overlap],
+                "test": split_keys["test"],
+            }
+        )
+        assert not ({extract_patient_id(k) for k in overlap} & {extract_patient_id(k) for k in split_keys["train"]})
 
         pids = {m: sorted({extract_patient_id(k) for k in ks}) for m, ks in split_keys.items()}
-        print(f" [{gen_mode}] train strata labels: {train_strata_file} -> no patient leakage "
-              f"({len(overlap)} shared severity-{list(shared_sevs)} test sequences in eval)")
+        print(
+            f" [{gen_mode}] train strata labels: {train_strata_file} -> no patient leakage "
+            f"({len(overlap)} shared severity-{list(shared_sevs)} test sequences in eval)"
+        )
         for m in ["train", "eval", "test"]:
             sev_c = Counter(key_to_sev.get(normalize_clip_key(k), 0) for k in split_keys[m])
             sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
-            print(f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs | sev {sev_str} | {', '.join(pids[m])}")
+            print(
+                f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs | sev {sev_str} | {', '.join(pids[m])}"
+            )
     print()
 
 

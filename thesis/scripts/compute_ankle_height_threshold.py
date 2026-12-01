@@ -27,15 +27,15 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
     total_seqs = 0
     seqs_with_stationary_foot = 0
 
-    root_rep = cfg['data'].get('root_representation', 'absolute')
-    is_normalized = cfg['data'].get('normalize', False)
+    root_rep = cfg["data"].get("root_representation", "absolute")
+    is_normalized = cfg["data"].get("normalize", False)
 
     for batch in dataloader:
-        batch_size = batch['severity'].shape[0]
-        batch_gt_pose = batch['pose']
-        batch_gt_trans = batch['trans']
-        root_pos_0 = batch.get('root_pos_0', None)
-        seq_lens = batch['seq_len']
+        batch_size = batch["severity"].shape[0]
+        batch_gt_pose = batch["pose"]
+        batch_gt_trans = batch["trans"]
+        root_pos_0 = batch.get("root_pos_0", None)
+        seq_lens = batch["seq_len"]
 
         # 1. Denormalize pose and translation if normalized
         if is_normalized and normalizer is not None:
@@ -43,7 +43,7 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
             batch_gt_trans = normalizer.denormalize_trans(batch_gt_trans)
 
         # 2. Reconstruct physical translation trajectory
-        if root_rep == 'velocity':
+        if root_rep == "velocity":
             batch_gt_trans = torch.cumsum(batch_gt_trans, dim=1)
             if root_pos_0 is not None:
                 batch_gt_trans = batch_gt_trans + root_pos_0.unsqueeze(1)
@@ -52,13 +52,11 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
         pose_list, trans_list = [], []
         for b_idx in range(batch_size):
             l = seq_lens[b_idx].item()
-            pose_list.append(batch_gt_pose[b_idx:b_idx+1, :l].to(device))
-            trans_list.append(batch_gt_trans[b_idx:b_idx+1, :l].to(device))
+            pose_list.append(batch_gt_pose[b_idx : b_idx + 1, :l].to(device))
+            trans_list.append(batch_gt_trans[b_idx : b_idx + 1, :l].to(device))
 
         # 4. Project SMPL to H36M 3D joint space
-        h36m_sequences = batched_forward_to_h36m(
-            pose_list, trans_list, smpl_model, h36m_regressor, device
-        )
+        h36m_sequences = batched_forward_to_h36m(pose_list, trans_list, smpl_model, h36m_regressor, device)
 
         # 5. Extract frame-0 velocities and stationary ankle heights
         for seq in h36m_sequences:
@@ -96,17 +94,14 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
 def main():
     parser = argparse.ArgumentParser(description="Empirically compute frame-0 stationary ankle height threshold.")
     parser.add_argument(
-        "--config",
-        type=str,
-        default="thesis/configs/spatiotemporal_3d.yaml",
-        help="Path to YAML configuration."
+        "--config", type=str, default="thesis/configs/spatiotemporal_3d.yaml", help="Path to YAML configuration."
     )
     parser.add_argument(
         "--split",
         type=str,
         default="eval",
         choices=["eval", "test", "both"],
-        help="Dataset split to evaluate (uses FullSequenceSMPLDataset for natural walk starts)."
+        help="Dataset split to evaluate (uses FullSequenceSMPLDataset for natural walk starts).",
     )
     parser.add_argument("--fps", type=int, default=30, help="Frames per second.")
     args = parser.parse_args()
@@ -129,13 +124,9 @@ def main():
         loaders.append(("Test Split", get_dataloader(cfg, mode="test", normalizer=normalizer)))
 
     # Initialize body model and regressor
-    smpl_model = SMPL(
-        model_path="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl",
-        num_betas=10
-    ).eval().to(device)
+    smpl_model = SMPL(model_path="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl", num_betas=10).eval().to(device)
     h36m_regressor = torch.tensor(
-        np.load("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"),
-        dtype=torch.float32
+        np.load("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"), dtype=torch.float32
     ).to(device)
 
     all_heights = []
@@ -167,7 +158,9 @@ def main():
     print(" FRAME 0 STATIONARY ANKLE HEIGHT STATISTICS (Y-AXIS) ")
     print("=" * 60)
     print(f"Total Sequences Evaluated:        {total_sequences}")
-    print(f"Sequences with Planted Ankle:    {total_stationary_seqs} ({total_stationary_seqs / total_sequences * 100:.1f}%)")
+    print(
+        f"Sequences with Planted Ankle:    {total_stationary_seqs} ({total_stationary_seqs / total_sequences * 100:.1f}%)"
+    )
     print(f"Total Planted Ankle Observations:{len(all_heights)}")
     print("-" * 60)
     print(f"Mean ± Std:                       {np.mean(all_heights):.4f}m ± {np.std(all_heights):.4f}m")

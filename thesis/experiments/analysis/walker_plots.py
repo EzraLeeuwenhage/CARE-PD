@@ -33,8 +33,15 @@ def plot_strata(tab, out_path):
         ax.barh(range(len(tab)), shares[name], left=left, color=color, edgecolor=SURFACE, lw=2, label=name)
         for i, (v, n) in enumerate(zip(shares[name], tab[name])):
             if v > 0.06:
-                ax.text(left[i] + v / 2, i, str(n), ha="center", va="center", fontsize=8,
-                        color=INK if color in ("#eda100", "#e87ba4") else "white")
+                ax.text(
+                    left[i] + v / 2,
+                    i,
+                    str(n),
+                    ha="center",
+                    va="center",
+                    fontsize=8,
+                    color=INK if color in ("#eda100", "#e87ba4") else "white",
+                )
         left += shares[name].values
     ax.set_yticks(range(len(tab)), [f"class {c} ({tab.loc[c].sum()})" for c in tab.index])
     ax.invert_yaxis()
@@ -62,8 +69,9 @@ def render(rows, seqs, out_path, n_frames, show_label=True, titles=None):
     n_frames = min(n_frames, *(len(x) for x, _ in views))
     fig, axes = plt.subplots(1, len(rows), figsize=(3.2 * len(rows), 3.6))
     lines, texts = [], []
-    titles = titles or [f"class {int(r.sev)}  (patient {int(r.patient):03d})" if show_label else "class ?"
-                        for r in rows]
+    titles = titles or [
+        f"class {int(r.sev)}  (patient {int(r.patient):03d})" if show_label else "class ?" for r in rows
+    ]
     for ax, r, (x, y), title in zip(axes, rows, views, titles):
         ax.set_xlim(-1.0, 1.0)
         ax.set_ylim(-0.1, 1.9)
@@ -73,8 +81,7 @@ def render(rows, seqs, out_path, n_frames, show_label=True, titles=None):
         ax.plot([-1, 1], [0, 0], color=MUTED, lw=1)
         ticks = ax.plot([], [], "|", color=MUTED, ms=8)[0]
         color = CLASS_COLORS[int(r.sev)] if show_label else MUTED  # the colour would give the class away
-        segs = [ax.plot([], [], color=color, lw=2.5, solid_capstyle="round")[0]
-                for _ in SMPL_joint_paths]
+        segs = [ax.plot([], [], color=color, lw=2.5, solid_capstyle="round")[0] for _ in SMPL_joint_paths]
         txt = ax.text(0, -0.1, "", ha="center", va="top", fontsize=8, color=MUTED)
         lines.append((segs, ticks))
         texts.append(txt)
@@ -97,8 +104,9 @@ def render(rows, seqs, out_path, n_frames, show_label=True, titles=None):
     plt.close(fig)
 
 
-def render_static(rows, seqs, out_path, show_label=True, seconds=4.0, every=8, x_min=-0.4, x_max=6.6, titles=None,
-                  path_panel=False):
+def render_static(
+    rows, seqs, out_path, show_label=True, seconds=4.0, every=8, x_min=-0.4, x_max=6.6, titles=None, path_panel=False
+):
     """Static counterpart of render: the walkers below one another, one stick figure every `every` frames over
     `seconds`, placed where the patient was. All panels share one distance axis, so a faster walker spreads further
     to the right and a longer step shows as wider strides. Width: A4 text width. path_panel: add a top view of the
@@ -107,12 +115,13 @@ def render_static(rows, seqs, out_path, show_label=True, seconds=4.0, every=8, x
     views = [side_view(smpl_joints(seqs[r.key]["pose"][:n], seqs[r.key]["trans"][:n])) for r in rows]
     titles = titles or [f"class {int(r.sev)}" if show_label else "class ?" for r in rows]
     y_max = 1.85
-    width = 6.3                                          # inches, A4 text width
+    width = 6.3  # inches, A4 text width
     side_share = 0.76 if path_panel else 0.96
-    row = width * side_share * y_max / (x_max - x_min)   # equal aspect: the row height follows from the width
+    row = width * side_share * y_max / (x_max - x_min)  # equal aspect: the row height follows from the width
     fig = plt.figure(figsize=(width, row * len(rows) + 0.45))
-    grid = fig.add_gridspec(len(rows), 2 if path_panel else 1, width_ratios=[side_share, 0.98 - side_share]
-                            if path_panel else None)
+    grid = fig.add_gridspec(
+        len(rows), 2 if path_panel else 1, width_ratios=[side_share, 0.98 - side_share] if path_panel else None
+    )
     axes = [fig.add_subplot(grid[i, 0]) for i in range(len(rows))]
     for ax in axes[1:]:
         ax.sharex(axes[0])
@@ -121,8 +130,14 @@ def render_static(rows, seqs, out_path, show_label=True, seconds=4.0, every=8, x
         steps = range(0, len(x), every)
         for k, t in enumerate(steps):
             for path in SMPL_joint_paths:
-                ax.plot(x[t, path], y[t, path], color=color, lw=1.1, solid_capstyle="round",
-                        alpha=0.3 + 0.7 * k / max(len(steps) - 1, 1))
+                ax.plot(
+                    x[t, path],
+                    y[t, path],
+                    color=color,
+                    lw=1.1,
+                    solid_capstyle="round",
+                    alpha=0.3 + 0.7 * k / max(len(steps) - 1, 1),
+                )
         ax.axhline(0, color=MUTED, lw=0.8)
         ax.set_xlim(x_min, x_max)
         ax.set_ylim(0, y_max)
@@ -146,7 +161,13 @@ def render_static(rows, seqs, out_path, show_label=True, seconds=4.0, every=8, x
                 pa.set_title("path from above", fontsize=7.5, color=MUTED)
         ax.text(x_max, y_max, f"{x[-1, 0]:.1f} m in {seconds:.0f} s", fontsize=8, color=MUTED, ha="right", va="top")
     axes[-1].set_xlabel("distance walked (m)")
-    fig.subplots_adjust(left=0.02, right=0.98, top=0.97 if path_panel else 0.99, bottom=0.45 / fig.get_figheight(),
-                        hspace=0.08, wspace=0.05)
+    fig.subplots_adjust(
+        left=0.02,
+        right=0.98,
+        top=0.97 if path_panel else 0.99,
+        bottom=0.45 / fig.get_figheight(),
+        hspace=0.08,
+        wspace=0.05,
+    )
     fig.savefig(out_path, dpi=300, facecolor=SURFACE)
     plt.close(fig)

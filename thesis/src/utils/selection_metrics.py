@@ -33,8 +33,8 @@ STATIONARY_IDX = [FEATURES.index(f) for f in STATIONARY_FEATURES]
 # Penalty (in GT standard deviations) when the model fails to produce a class / feature that GT has
 MISSING_PENALTY = 10.0
 
-SMPL_MODEL_PATH = 'thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl'
-H36M_REGRESSOR_PATH = 'thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy'
+SMPL_MODEL_PATH = "thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl"
+H36M_REGRESSOR_PATH = "thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"
 
 
 class SelectionMetricTracker:
@@ -50,8 +50,16 @@ class SelectionMetricTracker:
     by sequence key, so only generated sequences pay for the SMPL -> H36M forward pass in later epochs.
     """
 
-    def __init__(self, min_travel=0.5, fps=30, w1_classes=(0, 1, 2), energy_class=3,
-                 min_samples=5, noise_floor_splits=500, seed=0):
+    def __init__(
+        self,
+        min_travel=0.5,
+        fps=30,
+        w1_classes=(0, 1, 2),
+        energy_class=3,
+        min_samples=5,
+        noise_floor_splits=500,
+        seed=0,
+    ):
         self.min_travel = min_travel
         self.w1_classes = tuple(w1_classes)
         self.energy_class = energy_class
@@ -100,8 +108,7 @@ class SelectionMetricTracker:
         self._ensure_smpl(device)
         h36m = batched_forward_to_h36m(poses, transs, self._smpl, self._regressor, device)
         return [
-            (self._features(h, p.numpy()), self._planar_displacement(t.numpy()))
-            for h, p, t in zip(h36m, poses, transs)
+            (self._features(h, p.numpy()), self._planar_displacement(t.numpy())) for h, p, t in zip(h36m, poses, transs)
         ]
 
     def add_rows(self, source, feats_disps, sevs):
@@ -112,9 +119,9 @@ class SelectionMetricTracker:
     def _add_sequences(self, gt_pose, gen_pose, gt_trans, gen_trans, gt_sev, gen_sev, keys, device):
         """Lists of per-sequence tensors in physical space: pose (T, 24, D), trans (T, 3)."""
         need_gt = [i for i in range(len(gen_pose)) if keys[i] is None or keys[i] not in self._gt_cache]
-        new_gt = dict(zip(need_gt, self.extract_features(
-            [gt_pose[i] for i in need_gt], [gt_trans[i] for i in need_gt], device
-        )))
+        new_gt = dict(
+            zip(need_gt, self.extract_features([gt_pose[i] for i in need_gt], [gt_trans[i] for i in need_gt], device))
+        )
         for i, fd in new_gt.items():
             if keys[i] is not None:
                 self._gt_cache[keys[i]] = fd
@@ -129,9 +136,14 @@ class SelectionMetricTracker:
         lens = [int(seq_len[i]) for i in range(n)]
         keys = list(keys) if isinstance(keys, (list, tuple)) else [None] * n
         self._add_sequences(
-            [gt_pose[i, :l] for i, l in enumerate(lens)], [gen_pose[i, :l] for i, l in enumerate(lens)],
-            [gt_trans[i, :l] for i, l in enumerate(lens)], [gen_trans[i, :l] for i, l in enumerate(lens)],
-            [int(s) for s in gt_sev], [int(s) for s in gen_sev], keys, gen_pose.device,
+            [gt_pose[i, :l] for i, l in enumerate(lens)],
+            [gen_pose[i, :l] for i, l in enumerate(lens)],
+            [gt_trans[i, :l] for i, l in enumerate(lens)],
+            [gen_trans[i, :l] for i, l in enumerate(lens)],
+            [int(s) for s in gt_sev],
+            [int(s) for s in gen_sev],
+            keys,
+            gen_pose.device,
         )
 
     def add_data_dict(self, data_dict, is_joint_model):
@@ -141,17 +153,19 @@ class SelectionMetricTracker:
         keys = [k[0] if isinstance(k, (list, tuple)) else k for k in raw_keys]
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._add_sequences(
-            [p[0] for p in data_dict["gt"]["pose"]], [p[0] for p in data_dict["gen"]["pose"]],
-            [t[0] for t in data_dict["gt"]["trans"]], [t[0] for t in data_dict["gen"]["trans"]],
-            data_dict["severities"], gen_sevs, keys, device,
+            [p[0] for p in data_dict["gt"]["pose"]],
+            [p[0] for p in data_dict["gen"]["pose"]],
+            [t[0] for t in data_dict["gt"]["trans"]],
+            [t[0] for t in data_dict["gen"]["trans"]],
+            data_dict["severities"],
+            gen_sevs,
+            keys,
+            device,
         )
 
     # Metrics
     def _collect(self, source, sev_class, mobile_only):
-        rows = [
-            f for f, d, s in self.rows[source]
-            if s == sev_class and (not mobile_only or d >= self.min_travel)
-        ]
+        rows = [f for f, d, s in self.rows[source] if s == sev_class and (not mobile_only or d >= self.min_travel)]
         return np.array(rows, dtype=float).reshape(-1, len(FEATURES))
 
     def _class_w1(self, gt, gen):
@@ -194,7 +208,10 @@ class SelectionMetricTracker:
         if len(gt) >= 4 and len(gen) >= 1:
             n_feat = gt.shape[1]
             energies = [self.comparator.compute_standardized_energy(gt[:, j], gen[:, j]) for j in range(n_feat)]
-            floors = [self.comparator.compute_energy_noise_floor(gt[:, j], self.noise_floor_splits, self.seed) for j in range(n_feat)]
+            floors = [
+                self.comparator.compute_energy_noise_floor(gt[:, j], self.noise_floor_splits, self.seed)
+                for j in range(n_feat)
+            ]
             out[f"{prefix}/norm_energy_class{c}"] = float(np.nanmean(energies))
             out[f"{prefix}/norm_energy_class{c}_noise_floor"] = float(np.nanmean(floors))
 

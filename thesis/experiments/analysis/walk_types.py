@@ -20,7 +20,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from thesis.experiments.analysis.gait_data import PREFIX, RQ1_DIR, aligned_path, epsilon_sq, load, smoothed_speed, stratum_200
+from thesis.experiments.analysis.gait_data import (
+    PREFIX,
+    RQ1_DIR,
+    aligned_path,
+    epsilon_sq,
+    load,
+    smoothed_speed,
+    stratum_200,
+)
 from thesis.experiments.analysis.walker_plots import COLORS_RQ1, STRATA_RQ1, plot_strata, render, render_static, style
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
@@ -36,7 +44,11 @@ def pick_same_index(seq, seqs_all, sev=2, band=0.15):
     d = seq[(seq.sev == sev) & ((seq.sev_index - seq[seq.sev == sev].sev_index.median()).abs() < band)]
     trans = {s["key"]: s["trans"] for s in seqs_all if s["key"] in set(d.key)}
     stats = pd.DataFrame([stratum_200(trans[k], return_stats=True)[1] for k in d.key], index=d.index)
-    score = {"steady walking": -stats.cv_v, "gait initiation": stats.delta_v_init, "variable gait": stats.heading_dev_deg}
+    score = {
+        "steady walking": -stats.cv_v,
+        "gait initiation": stats.delta_v_init,
+        "variable gait": stats.heading_dev_deg,
+    }
     rows, used = [], set()
     for st in MOBILE_TYPES:
         g = d[(d.stratum == st) & ~d.patient.isin(used)]
@@ -52,8 +64,13 @@ def plot_speed(rows, seqs, out_path):
     fig, ax = plt.subplots(figsize=(6.3, 2.6))
     for r in rows:
         v = smoothed_speed(np.asarray(seqs[r.key]["trans"]))
-        ax.plot(np.arange(len(v)) / FPS, v, color=COLORS_RQ1[r.stratum], lw=1.8,
-                label=f"{r.stratum} (severity index {r.sev_index:.2f})")
+        ax.plot(
+            np.arange(len(v)) / FPS,
+            v,
+            color=COLORS_RQ1[r.stratum],
+            lw=1.8,
+            label=f"{r.stratum} (severity index {r.sev_index:.2f})",
+        )
     ax.axvspan(0, PREFIX / FPS, color=GRID, alpha=0.6, lw=0)
     ax.set_xlabel("time (s)")
     ax.set_ylabel("walking speed (m/s)")
@@ -125,20 +142,37 @@ def class_prediction(seq, scopes):
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import balanced_accuracy_score, log_loss, recall_score
     from sklearn.model_selection import LeaveOneGroupOut, cross_val_predict
+
     types = pd.get_dummies(seq.stratum).astype(float)
-    inputs = {"severity index": seq[["sev_index"]], "walk type": types,
-              "severity index + walk type": pd.concat([seq[["sev_index"]], types], axis=1)}
+    inputs = {
+        "severity index": seq[["sev_index"]],
+        "walk type": types,
+        "severity index + walk type": pd.concat([seq[["sev_index"]], types], axis=1),
+    }
     rows = []
     for scope, classes in scopes.items():
         m = seq.sev.isin(classes).values
         y, groups = seq.sev.values[m], seq.patient.values[m]
         for name, x in inputs.items():
-            prob = cross_val_predict(LogisticRegression(max_iter=2000, class_weight="balanced"), x.values[m], y,
-                                     groups=groups, cv=LeaveOneGroupOut(), method="predict_proba")
+            prob = cross_val_predict(
+                LogisticRegression(max_iter=2000, class_weight="balanced"),
+                x.values[m],
+                y,
+                groups=groups,
+                cv=LeaveOneGroupOut(),
+                method="predict_proba",
+            )
             pred = np.array(classes)[prob.argmax(axis=1)]
-            rows.append({"scope": scope, "input": name, "balanced_accuracy": balanced_accuracy_score(y, pred),
-                         "log_loss": log_loss(y, prob, labels=classes), "chance": 1 / len(classes),
-                         **{f"recall class {c}": r for c, r in zip(classes, recall_score(y, pred, average=None))}})
+            rows.append(
+                {
+                    "scope": scope,
+                    "input": name,
+                    "balanced_accuracy": balanced_accuracy_score(y, pred),
+                    "log_loss": log_loss(y, prob, labels=classes),
+                    "chance": 1 / len(classes),
+                    **{f"recall class {c}": r for c, r in zip(classes, recall_score(y, pred, average=None))},
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -189,8 +223,10 @@ def main():
     plot_paths(rows, seqs, out / "same_index_paths.png")
     print("Same index, different walks:")
     for r in rows:
-        print(f"  {r.stratum:16s} patient {int(r.patient):03d}  index {r.sev_index:.2f}  step {r.mean_step_length:.2f} m"
-              f"  {r.key}")
+        print(
+            f"  {r.stratum:16s} patient {int(r.patient):03d}  index {r.sev_index:.2f}  step {r.mean_step_length:.2f} m"
+            f"  {r.key}"
+        )
 
     # Walk types per class
     tab = pd.crosstab(df.sev, df.stratum).reindex(columns=STRATA_RQ1, fill_value=0)
@@ -199,7 +235,7 @@ def main():
     print("\nWalk types per class (shares):\n", tab.div(tab.sum(axis=1), axis=0).round(2))
 
     # Does the walk type shift the severity index?
-    n_not_walking = df[df.disp_m < cfg['windowing']['min_z_travel']].groupby("sev").size().to_dict()
+    n_not_walking = df[df.disp_m < cfg["windowing"]["min_z_travel"]].groupby("sev").size().to_dict()
     plot_index_by_type(seq, n_not_walking, out / "severity_index_by_walk_type.png")
     eps = {f"class {c}": epsilon_sq(g.sev_index.values, g.stratum.values) for c, g in seq.groupby("sev")}
     eps["across classes 0-2 (for scale)"] = epsilon_sq(seq.sev_index[seq.sev < 3].values, seq.sev[seq.sev < 3].values)

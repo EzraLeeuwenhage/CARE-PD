@@ -46,11 +46,14 @@ def severity_index(mob, feats=SEV_FEATURES):
     return pd.concat(z, axis=1).mean(axis=1, skipna=True)
 
 
-FEATURE_LABELS = {"mean_step_length": "step length (m)", "mean_global_walking_speed": "global walking speed (m/s)",
-                  "ankle_bradykinesia": "ankle bradykinesia (amplitude AUC)",
-                  "spine_rigidity": "spine rigidity (trunk rotation, deg)",
-                  "mean_active_walking_speed": "walking speed (m/s)",
-                  "max_ankle_clearance": "foot lifting (max. ankle clearance, m)"}
+FEATURE_LABELS = {
+    "mean_step_length": "step length (m)",
+    "mean_global_walking_speed": "global walking speed (m/s)",
+    "ankle_bradykinesia": "ankle bradykinesia (amplitude AUC)",
+    "spine_rigidity": "spine rigidity (trunk rotation, deg)",
+    "mean_active_walking_speed": "walking speed (m/s)",
+    "max_ankle_clearance": "foot lifting (max. ankle clearance, m)",
+}
 CROSSING_LABEL = "closer to the median of a class two steps away than to its own"
 
 
@@ -67,9 +70,18 @@ def draw_feature(ax, mob, feat):
     for c in classes:
         x = mob.loc[mob.sev == c, feat].dropna()
         ax.scatter(x, c + rng.uniform(-0.28, 0.28, len(x)), s=5, color=CLASS_COLORS[c], alpha=0.45, lw=0)
-        ax.boxplot(x, positions=[c], vert=False, widths=0.6, showfliers=False, whis=(5, 95),
-                   boxprops=dict(color=INK2, lw=1.2), whiskerprops=dict(color=INK2, lw=1),
-                   capprops=dict(color=INK2, lw=1), medianprops=dict(color=INK2, lw=2.2))
+        ax.boxplot(
+            x,
+            positions=[c],
+            vert=False,
+            widths=0.6,
+            showfliers=False,
+            whis=(5, 95),
+            boxprops=dict(color=INK2, lw=1.2),
+            whiskerprops=dict(color=INK2, lw=1),
+            capprops=dict(color=INK2, lw=1),
+            medianprops=dict(color=INK2, lw=2.2),
+        )
     ax.set_yticks(classes, [f"class {c}" for c in classes])
     ax.set_xlabel(FEATURE_LABELS[feat])
     style(ax)
@@ -88,7 +100,7 @@ def plot_features_combined(mob, out_path, feats=SEV_FEATURES):
     """The index features in one figure (2 columns), panels (a), (b), ..."""
     rows = int(np.ceil(len(feats) / 2))
     fig, axes = plt.subplots(rows, 2, figsize=(6.3, 2.2 * rows), sharey=True, squeeze=False)
-    for ax in axes.flat[len(feats):]:
+    for ax in axes.flat[len(feats) :]:
         ax.set_visible(False)
     for ax, feat, letter in zip(axes.flat, feats, "abcdef"):
         draw_feature(ax, mob, feat)
@@ -110,10 +122,22 @@ def plot_severity_index(mob, cand, out_path):
     for c in classes:
         d = mob[mob.sev == c]
         ax.scatter(d.sev_index, c + jitter[d.index], s=6, color=CLASS_COLORS[c], alpha=0.5, lw=0)
-        ax.plot([d.sev_index.median()] * 2, [c - 0.38, c + 0.38], color=INK2, lw=2.2,
-                label="class median" if c == classes[0] else None)
-    ax.scatter(cand.sev_index, cand.sev + jitter[cand.index], s=30, facecolor="none", edgecolor="#eb6834", lw=1.2,
-               label=CROSSING_LABEL)
+        ax.plot(
+            [d.sev_index.median()] * 2,
+            [c - 0.38, c + 0.38],
+            color=INK2,
+            lw=2.2,
+            label="class median" if c == classes[0] else None,
+        )
+    ax.scatter(
+        cand.sev_index,
+        cand.sev + jitter[cand.index],
+        s=30,
+        facecolor="none",
+        edgecolor="#eb6834",
+        lw=1.2,
+        label=CROSSING_LABEL,
+    )
     ax.set_yticks(classes, [f"class {c}" for c in classes])
     ax.invert_yaxis()
     ax.set_xlabel("severity index (0 = typical gait of the dataset; higher = more severe-looking)")
@@ -134,15 +158,19 @@ def superiority(mob, feat, a, b):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
-    parser.add_argument("--features", default="sev", choices=list(FEATURE_SETS),
-                        help="feature set of the severity index; non-default sets write to 2_label_hides_gait_<set>")
+    parser.add_argument(
+        "--features",
+        default="sev",
+        choices=list(FEATURE_SETS),
+        help="feature set of the severity index; non-default sets write to 2_label_hides_gait_<set>",
+    )
     args = parser.parse_args()
     cfg = load_protocol_config(args.config)
     SEV = FEATURE_SETS[args.features]
     out = results_dir(f"{RQ1_DIR}/2_label_hides_gait" + ("" if args.features == "sev" else f"_{args.features}"))
 
     df, _ = load(cfg)
-    mob = df[df.disp_m >= cfg['windowing']['min_z_travel']].copy()
+    mob = df[df.disp_m >= cfg["windowing"]["min_z_travel"]].copy()
     mob["sev_index"] = severity_index(mob, SEV)
     # Class 3 is shown, but its 7 mobile windows are one recording: no class centre, not in the statistics
     centers = mob[mob.sev < 3].groupby("sev").sev_index.median()
@@ -151,9 +179,12 @@ def main():
 
     looks = pd.crosstab(mob.sev[mob.sev < 3], mob.looks_like[mob.sev < 3].astype(int), margins=True)
     cand = mob[mob.class_gap.abs() >= 2].sort_values("class_gap")
-    per_patient = cand.groupby(["sev", "looks_like"]).agg(n=("key", "size"), recordings=("recording", "nunique"),
-                                                          patients=("patient", "nunique"),
-                                                          ids=("patient", lambda p: ",".join(sorted(set(p)))))
+    per_patient = cand.groupby(["sev", "looks_like"]).agg(
+        n=("key", "size"),
+        recordings=("recording", "nunique"),
+        patients=("patient", "nunique"),
+        ids=("patient", lambda p: ",".join(sorted(set(p)))),
+    )
     cols = ["key", "recording", "patient", "sev", "looks_like", "sev_index", "stratum"] + SEV + ["disp_m"]
     mob[cols + ["class_gap"]].to_csv(out / "sequences.csv", index=False)
     cand[cols].to_csv(out / "candidates.csv", index=False)
@@ -163,16 +194,35 @@ def main():
         plot_feature(mob, f, out / f"feature_{f.replace('mean_', '')}.png")
     plot_features_combined(mob, out / "features_combined.png", SEV)
 
-    trend = pd.DataFrame({f: {**{f"median class {c}": mob.loc[mob.sev == c, f].median() for c in range(3)},
-                              **{f"class {b} milder than class {a}": superiority(mob, f, a, b)
-                                 for a, b in ((0, 1), (1, 2), (0, 2))}} for f in SEV}).T
+    trend = pd.DataFrame(
+        {
+            f: {
+                **{f"median class {c}": mob.loc[mob.sev == c, f].median() for c in range(3)},
+                **{f"class {b} milder than class {a}": superiority(mob, f, a, b) for a, b in ((0, 1), (1, 2), (0, 2))},
+            }
+            for f in SEV
+        }
+    ).T
     trend.to_csv(out / "feature_trend_overlap.csv")
-    print("Per feature: medians, and the share of random pairs where the more severe class looks milder:\n",
-          trend.round(2))
-    print("Severity index, same pair shares:",
-          {f"{b} vs {a}": round(float((mob.loc[mob.sev == b, 'sev_index'].values[:, None]
-                                       < mob.loc[mob.sev == a, 'sev_index'].values[None, :]).mean()), 2)
-           for a, b in ((0, 1), (1, 2), (0, 2))})
+    print(
+        "Per feature: medians, and the share of random pairs where the more severe class looks milder:\n",
+        trend.round(2),
+    )
+    print(
+        "Severity index, same pair shares:",
+        {
+            f"{b} vs {a}": round(
+                float(
+                    (
+                        mob.loc[mob.sev == b, "sev_index"].values[:, None]
+                        < mob.loc[mob.sev == a, "sev_index"].values[None, :]
+                    ).mean()
+                ),
+                2,
+            )
+            for a, b in ((0, 1), (1, 2), (0, 2))
+        },
+    )
     print("Closest to own class (classes 0-2):", round(float((mob.looks_like == mob.sev)[mob.sev < 3].mean()), 3))
     print("Class centers (median severity index):", centers.round(2).to_dict())
     print("\nGT class (rows) vs looks-like class (cols), mobile sequences:\n", looks)

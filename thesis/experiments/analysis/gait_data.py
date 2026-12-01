@@ -33,8 +33,12 @@ def variable_reason(st):
     """First condition of the variable-gait rules that holds (Section 6.1, rules 2 and 6)."""
     if st["net_disp"] < 0.50:
         return "in place"
-    for name, hit in (("freeze", st["mid_freeze_run"] >= 15), ("irregular speed", st["cv_v"] >= 0.25),
-                      ("detour", st["tortuosity"] >= 1.12), ("turn", st["heading_dev_deg"] >= 25.0)):
+    for name, hit in (
+        ("freeze", st["mid_freeze_run"] >= 15),
+        ("irregular speed", st["cv_v"] >= 0.25),
+        ("detour", st["tortuosity"] >= 1.12),
+        ("turn", st["heading_dev_deg"] >= 25.0),
+    ):
         if hit:
             return name
     return "none"
@@ -49,7 +53,7 @@ def load(cfg):
         f = np.load(cache)
         feats, disps = f["feats"], f["disps"]
     else:
-        feats, disps, _ = extract_features(seqs, cfg['windowing']['min_z_travel'])
+        feats, disps, _ = extract_features(seqs, cfg["windowing"]["min_z_travel"])
         np.savez(cache, keys=keys, feats=feats, disps=disps)
     df = pd.DataFrame(feats, columns=list(FEATURES))
     df.insert(0, "key", keys)
@@ -68,7 +72,7 @@ def epsilon_sq(x, groups):
     if len(g) < 2:
         return np.nan
     n = sum(len(v) for v in g)
-    return kruskal(*g)[0] * (n + 1) / (n ** 2 - 1)
+    return kruskal(*g)[0] * (n + 1) / (n**2 - 1)
 
 
 def smoothed_speed(trans):
@@ -81,10 +85,12 @@ def smpl_joints(pose, trans):
     import torch
     from smplx.body_models import SMPL
     from thesis.src.utils.selection_metrics import SMPL_MODEL_PATH
+
     p = torch.as_tensor(pose, dtype=torch.float32).reshape(len(pose), 72)
     with torch.no_grad():
         out = SMPL(model_path=SMPL_MODEL_PATH, num_betas=10).eval()(
-            betas=torch.zeros(len(p), 10), body_pose=p[:, 3:], global_orient=p[:, :3])
+            betas=torch.zeros(len(p), 10), body_pose=p[:, 3:], global_orient=p[:, :3]
+        )
     return out.joints[:, :24].numpy() + np.asarray(trans)[:, None, :]
 
 
@@ -122,7 +128,9 @@ def selected_sequences(cfg, index_dir="2_label_hides_gait"):
     sequences {key: sequence} they need. index_dir: output folder of label_hides_motion (severity-index variant)."""
     seq = pd.read_csv(results_dir(f"{RQ1_DIR}/{index_dir}") / "sequences.csv")
     df, all_seqs = load(cfg)
-    scenarios = {"typical_by_class.gif": pick_typical(seq, df, cfg['windowing']['min_z_travel']),
-                 "class2_like_class0.gif": pick_crossings(seq)}
+    scenarios = {
+        "typical_by_class.gif": pick_typical(seq, df, cfg["windowing"]["min_z_travel"]),
+        "class2_like_class0.gif": pick_crossings(seq),
+    }
     keys = {r.key for rows in scenarios.values() for r in rows}
     return scenarios, {s["key"]: s for s in all_seqs if s["key"] in keys}

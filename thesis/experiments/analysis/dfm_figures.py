@@ -42,9 +42,16 @@ def rate_matrix():
     for (y, z), r in RATES.items():
         up = z > y  # forward arrows above, backward arrows below
         sign = 1 if up else -1
-        arrow = FancyArrowPatch((xs[y], sign * 0.32), (xs[z], sign * 0.32),
-                                connectionstyle="arc3,rad=-0.45",
-                                arrowstyle="-|>", mutation_scale=9, lw=1.0, color=INK2, zorder=1)
+        arrow = FancyArrowPatch(
+            (xs[y], sign * 0.32),
+            (xs[z], sign * 0.32),
+            connectionstyle="arc3,rad=-0.45",
+            arrowstyle="-|>",
+            mutation_scale=9,
+            lw=1.0,
+            color=INK2,
+            zorder=1,
+        )
         ax.add_patch(arrow)
         ax.text((xs[y] + xs[z]) / 2, sign * 0.78, f"{r:.1f}", ha="center", va="center", fontsize=7.5, color=INK)
     ax.set_xlim(-0.6, xs[-1] + 0.6)
@@ -59,11 +66,19 @@ def rate_matrix():
     for z in range(4):
         for y in range(4):
             diag = z == y
-            axt.add_patch(plt.Rectangle((y - 0.5, z - 0.5), 1, 1, facecolor=LIGHT if diag else SURFACE,
-                                        edgecolor=GRID, lw=0.8))
+            axt.add_patch(
+                plt.Rectangle((y - 0.5, z - 0.5), 1, 1, facecolor=LIGHT if diag else SURFACE, edgecolor=GRID, lw=0.8)
+            )
             v = Q[z, y]
-            axt.text(y, z, "0" if v == 0 else f"{v:.1f}", ha="center", va="center", fontsize=7.5,
-                     color=INK if v != 0 else MUTED)
+            axt.text(
+                y,
+                z,
+                "0" if v == 0 else f"{v:.1f}",
+                ha="center",
+                va="center",
+                fontsize=7.5,
+                color=INK if v != 0 else MUTED,
+            )
     axt.set_xticks(range(4), [str(c) for c in range(4)])
     axt.set_yticks(range(4), [str(c) for c in range(4)])
     axt.xaxis.tick_top()
@@ -74,8 +89,15 @@ def rate_matrix():
     for sp in axt.spines.values():
         sp.set_visible(False)
     axt.set_aspect("equal")
-    axt.text(1.5, 4.1, "diagonal: minus the total rate of leaving $y$,\nso every column sums to zero",
-             ha="center", va="top", fontsize=6.5, color=INK2)
+    axt.text(
+        1.5,
+        4.1,
+        "diagonal: minus the total rate of leaving $y$,\nso every column sums to zero",
+        ha="center",
+        va="top",
+        fontsize=6.5,
+        color=INK2,
+    )
     axt.set_title("(b) rate matrix $Q_\\tau(z; y)$", loc="left", fontsize=8, color=INK, pad=22)
 
     fig.tight_layout(w_pad=2)

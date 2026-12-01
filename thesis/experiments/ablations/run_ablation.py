@@ -58,7 +58,7 @@ SMOKE_OVERRIDES = {
     "training.limit_val_batches": 2,
     "training.val_interval": 1,
     "training.eval_batches": 1,
-    "training.wandb_val_interval": 10 ** 6,
+    "training.wandb_val_interval": 10**6,
     "sampling.num_steps": 2,
     "training.num_workers": 0,
     "training.compile_backbone": False,  # torch.compile needs a C++ toolchain (absent on Windows); speed only
@@ -74,17 +74,17 @@ def build_cfg(base_cfg, name, smoke=False, runs=None, protocol=None, run_prefix=
     if smoke:
         apply_overrides(cfg, SMOKE_OVERRIDES)
     run_name = f"{run_prefix}-{name}" + ("-smoke" if smoke else "")
-    cfg['model']['name'] = run_name
+    cfg["model"]["name"] = run_name
     # CARE-PD/thesis/data/processed/<run_name>/ (checkpoints/, test_metrics.json, saved test generations)
-    cfg['paths']['output_dir'] = str(repo_path(base_cfg['paths']['output_dir']).parent / run_name)
-    cfg['training']['wandb_group'] = wandb_group + ("-smoke" if smoke else "")
+    cfg["paths"]["output_dir"] = str(repo_path(base_cfg["paths"]["output_dir"]).parent / run_name)
+    cfg["training"]["wandb_group"] = wandb_group + ("-smoke" if smoke else "")
     return cfg
 
 
 def metrics_path(cfg):
     """The file a finished run leaves behind (val_metrics.json for validation-only tuning runs)."""
-    name = "val_metrics.json" if cfg['training'].get('skip_test') else "test_metrics.json"
-    return Path(cfg['paths']['output_dir']) / name
+    name = "val_metrics.json" if cfg["training"].get("skip_test") else "test_metrics.json"
+    return Path(cfg["paths"]["output_dir"]) / name
 
 
 def main():
@@ -111,7 +111,15 @@ def main():
                 print(f"[Ablation] Skipping '{name}' (test_metrics.json exists)")
                 continue
             print(f"\n[Ablation] ===== {name} =====")
-            cmd = [sys.executable, "-m", "thesis.experiments.ablations.run_ablation", "--name", name, "--config", args.config]
+            cmd = [
+                sys.executable,
+                "-m",
+                "thesis.experiments.ablations.run_ablation",
+                "--name",
+                name,
+                "--config",
+                args.config,
+            ]
             subprocess.run(cmd + (["--smoke"] if args.smoke else []), check=False)
         return
 
@@ -120,6 +128,7 @@ def main():
         print(f"[Ablation] Skipping '{args.name}' (test_metrics.json exists)")
         return
     from thesis.src.run_pipeline import main as run_pipeline_main  # heavy imports only when training
+
     run_pipeline_main(cfg)
 
 

@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]  # CARE-PD/ (this file: CARE-PD/
 DEFAULT_CONFIG = str(REPO_ROOT / "thesis" / "experiments" / "protocol.yaml")
 RESULTS_DIR = REPO_ROOT / "thesis" / "results"
 
+
 def apply_overrides(cfg, overrides):
     """Applies {'section.key': value} overrides to a nested config dict in place."""
     for dotted, value in overrides.items():
@@ -42,6 +43,7 @@ def apply_overrides(cfg, overrides):
 def load_protocol_config(config_path=DEFAULT_CONFIG):
     """The reference experiment configuration (protocol.yaml): conditional, one-shot, spatiotemporal, 350 epochs."""
     from thesis.src.utils.pipeline_utils import load_config
+
     return load_config(config_path)
 
 
@@ -58,8 +60,9 @@ def saved_run_dirs(config=DEFAULT_CONFIG, include_priors=True):
     """
     from thesis.experiments.ablations.run_ablation import ALL_RUNS, build_cfg
     from thesis.src.utils.pipeline_utils import load_config
+
     base = load_config(config)
-    dirs = {name: Path(build_cfg(base, name)['paths']['output_dir']) for name in ALL_RUNS}
+    dirs = {name: Path(build_cfg(base, name)["paths"]["output_dir"]) for name in ALL_RUNS}
     if include_priors:
         dirs.update({p.name: p for p in sorted((RESULTS_DIR / "prior_baseline").glob("prior_only_*"))})
     return {name: d for name, d in dirs.items() if any(d.glob("*_SMPL/ground_truth_*.npz"))}
@@ -76,7 +79,7 @@ def results_dir(name):
 
 
 def save_json(obj, path):
-    with open(path, 'w') as f:
+    with open(path, "w") as f:
         json.dump(obj, f, indent=2, sort_keys=True)
     print(f"Saved: {path}")
 
@@ -87,23 +90,25 @@ def load_gt_sequences(cfg, mode):
     mode: 'train' | 'eval' | 'test' | 'all' (all valid sequences, ignoring the split).
     """
     cfg = copy.deepcopy(cfg)
-    cfg['data']['normalize'] = cfg['data']['normalize_pose'] = cfg['data']['normalize_trans'] = False
-    cfg['model']['generation_mode'] = 'one_shot'  # full-sequence dataset, no AR windowing
+    cfg["data"]["normalize"] = cfg["data"]["normalize_pose"] = cfg["data"]["normalize_trans"] = False
+    cfg["model"]["generation_mode"] = "one_shot"  # full-sequence dataset, no AR windowing
     with contextlib.redirect_stdout(io.StringIO()):
         ds = FullSequenceSMPLDataset(cfg, mode=mode)
 
-    max_len = cfg['windowing']['max_sequence_len']
+    max_len = cfg["windowing"]["max_sequence_len"]
     seqs = []
     for key in ds.valid_keys:
         base = normalize_clip_key(key)
-        seqs.append({
-            "key": key,
-            "patient": extract_patient_id(key),
-            "pose": np.asarray(ds.pose_data[key][:max_len], dtype=np.float32),
-            "trans": np.asarray(ds.trans_data[key][:max_len], dtype=np.float32),  # absolute root positions
-            "sev": int(ds.key_to_severity.get(base, 0)),
-            "stratum": ds.key_to_stratum.get(base, "Steady_Mobile"),
-        })
+        seqs.append(
+            {
+                "key": key,
+                "patient": extract_patient_id(key),
+                "pose": np.asarray(ds.pose_data[key][:max_len], dtype=np.float32),
+                "trans": np.asarray(ds.trans_data[key][:max_len], dtype=np.float32),  # absolute root positions
+                "sev": int(ds.key_to_severity.get(base, 0)),
+                "stratum": ds.key_to_stratum.get(base, "Steady_Mobile"),
+            }
+        )
     return seqs
 
 
@@ -121,10 +126,16 @@ def load_saved_test_generations(run_dir):
         sevs = json.load(f)["key_to_severity"]
 
     gt, gen = np.load(gt_path), np.load(gen_path)
-    return [{
-        "gt_pose": gt[k], "gt_trans": gt[f"{k}_trans"], "gen_pose": gen[k], "gen_trans": gen[f"{k}_trans"],
-        "sev": int(sevs[k]),
-    } for k in sorted(sevs)]
+    return [
+        {
+            "gt_pose": gt[k],
+            "gt_trans": gt[f"{k}_trans"],
+            "gen_pose": gen[k],
+            "gen_trans": gen[f"{k}_trans"],
+            "sev": int(sevs[k]),
+        }
+        for k in sorted(sevs)
+    ]
 
 
 def match_test_metadata(saved, cfg, tol=1e-2):
@@ -155,7 +166,7 @@ def extract_features(seqs, min_travel, batch_size=64):
     device = get_device()
     out = []
     for i in range(0, len(seqs), batch_size):
-        chunk = seqs[i:i + batch_size]
+        chunk = seqs[i : i + batch_size]
         out += tracker.extract_features([s["pose"] for s in chunk], [s["trans"] for s in chunk], device)
     feats = np.stack([f for f, _ in out])
     disps = np.array([d for _, d in out])
