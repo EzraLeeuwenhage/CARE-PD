@@ -41,3 +41,47 @@ dev = [
     "codespell>=2.4.3",
     "ruff>=0.17.6",
 ]
+
+# Code style. Applies to thesis/ only; git-ignored (local-only) files are skipped automatically.
+#   uv run --no-sync ruff format thesis
+#   uv run --no-sync ruff check thesis
+#   uv run --no-sync codespell (git ls-files thesis)     # PowerShell; in bash use $(git ls-files thesis)
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+include = ["thesis/**/*.py", "pyproject.toml"]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes: unused or undefined names
+    "I",   # import order
+    "B",   # bugbear: likely bugs
+    "UP",  # outdated syntax
+    "ERA", # commented-out code
+    "D",   # docstrings
+]
+ignore = [
+    "D105", # magic methods need no docstring
+    "D107", # __init__ is documented in the class docstring
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["thesis"]
+
+[tool.ruff.lint.per-file-ignores]
+# These patch NumPy / inspect before importing packages that need the old names
+"thesis/src/care_pd/conversion_utils.py" = ["E402"]
+"thesis/src/care_pd/smpl2h36m.py" = ["E402"]
+
+[tool.codespell]
+skip = "./.git,./.venv,*.pkl,*.npy,*.npz,*.json,*.lock"
+# "whis": matplotlib boxplot argument, "strat" and "fpr": variable names (stratum, false positive rate)
+ignore-words-list = "whis,strat,fpr"

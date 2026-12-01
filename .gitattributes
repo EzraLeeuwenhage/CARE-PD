@@ -1,0 +1,10 @@
+# Consistent LF line endings for the thesis code (CARE-PD files elsewhere in the fork are left as they are)
+thesis/** text=auto eol=lf
+/pyproject.toml text eol=lf
+/uv.lock text eol=lf
+/.gitignore text eol=lf
+/.gitattributes text eol=lf
+/.python-version text eol=lf
+
+*.npy binary
+*.pkl binary
