@@ -23,8 +23,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
+from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, load
 from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
-from thesis.experiments.analysis.foundation_check import RQ1_DIR, SEV_FEATURES, load
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 INK2, MUTED, GRID, SURFACE = "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
@@ -129,18 +129,6 @@ def superiority(mob, feat, a, b):
     rho = spearmanr(mob.sev, mob[feat], nan_policy="omit")[0]
     xa, xb = (np.sign(rho) * mob.loc[mob.sev == c, feat].dropna().values for c in (a, b))
     return float((xb[:, None] < xa[None, :]).mean())
-
-
-def smpl_joints(pose, trans):
-    """(T, 24, 3) world joints of one SMPL sequence (neutral shape)."""
-    import torch
-    from smplx.body_models import SMPL
-    from thesis.src.utils.selection_metrics import SMPL_MODEL_PATH
-    p = torch.as_tensor(pose, dtype=torch.float32).reshape(len(pose), 72)
-    with torch.no_grad():
-        out = SMPL(model_path=SMPL_MODEL_PATH, num_betas=10).eval()(
-            betas=torch.zeros(len(p), 10), body_pose=p[:, 3:], global_orient=p[:, :3])
-    return out.joints[:, :24].numpy() + np.asarray(trans)[:, None, :]
 
 
 def main():

@@ -50,7 +50,7 @@ def validate_config(cfg):
     rep = cfg['data'].get('representation')
     assert rep in valid_reps, f"[Config Error] data.representation must be one of {valid_reps}, got {rep}"
 
-def load_config(CONFIG_PATH="thesis/configs/baseline_3d.yaml"):
+def load_config(CONFIG_PATH="thesis/configs/spatiotemporal_3d.yaml"):
     with open(CONFIG_PATH, 'r') as f:
         cfg = yaml.safe_load(f)
     validate_config(cfg)

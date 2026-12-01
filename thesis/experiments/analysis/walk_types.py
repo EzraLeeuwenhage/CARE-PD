@@ -20,21 +20,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from thesis.experiments.analysis.foundation_check import COLORS_RQ1, RQ1_DIR, STRATA_RQ1, epsilon_sq, load, \
-    plot_strata, stratum_200
-from thesis.experiments.analysis.paradigm_detail import PREFIX, smoothed_speed
-from thesis.experiments.analysis.presentation_gifs import render, render_static
+from thesis.experiments.analysis.gait_data import PREFIX, RQ1_DIR, aligned_path, epsilon_sq, load, smoothed_speed, stratum_200
+from thesis.experiments.analysis.walker_plots import COLORS_RQ1, STRATA_RQ1, plot_strata, render, render_static, style
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 MOBILE_TYPES = ["steady walking", "gait initiation", "variable gait", "shuffling"]
 INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 FPS = 30
-
-
-def style(ax, axis="both"):
-    ax.grid(axis=axis, color=GRID, lw=0.6)
-    ax.set_axisbelow(True)
-    ax.spines[["top", "right"]].set_visible(False)
 
 
 def pick_same_index(seq, seqs_all, sev=2, band=0.15):
@@ -53,15 +45,6 @@ def pick_same_index(seq, seqs_all, sev=2, band=0.15):
             rows.append(r)
             used.add(r.patient)
     return rows
-
-
-def aligned_path(trans):
-    """Planar root path from the start, rotated so that the first 0.3 m of walking point up."""
-    p = np.asarray(trans)[:, [0, 2]] - np.asarray(trans)[0, [0, 2]]
-    k = next((i for i in range(len(p)) if np.linalg.norm(p[i]) > 0.3), len(p) - 1)
-    a = np.arctan2(p[k, 0], p[k, 1])
-    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-    return p @ rot.T
 
 
 def plot_speed(rows, seqs, out_path):

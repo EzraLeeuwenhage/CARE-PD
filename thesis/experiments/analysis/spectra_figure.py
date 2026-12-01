@@ -15,8 +15,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from thesis.experiments.analysis.gait_data import load
 from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
-from thesis.experiments.analysis.foundation_check import load
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 FPS, NFFT = 30, 2048
