@@ -29,9 +29,10 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="Use the smoke run of joint_oneshot")
     args = parser.parse_args()
 
+    import torch
+
     from thesis.src.dataloader import get_dataloader
     from thesis.src.model_joint import JointBaselineModel
-    import torch
     from thesis.src.run_pipeline import run_test_evaluation, save_scalar_metrics
     from thesis.src.sample import classify_with_oracle_motion
     from thesis.src.utils.pipeline_utils import load_config

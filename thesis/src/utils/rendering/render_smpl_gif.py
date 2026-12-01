@@ -7,9 +7,10 @@ Usage:
 
 import argparse
 import json
-import numpy as np
 from pathlib import Path
+
 import imageio.v2 as imageio
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -52,7 +53,7 @@ def main():
     severity = "Unknown"
     if args.labels_path and Path(args.labels_path).exists():
         try:
-            with open(args.labels_path, "r") as f:
+            with open(args.labels_path) as f:
                 labels_dict = json.load(f).get("key_to_severity", {})
                 severity = labels_dict.get(args.sequence_key, "Unknown")
         except Exception as e:
@@ -63,7 +64,7 @@ def main():
     # Try to load font
     try:
         font = ImageFont.truetype("arial.ttf", 24)
-    except IOError:
+    except OSError:
         font = ImageFont.load_default()
 
     frames = []

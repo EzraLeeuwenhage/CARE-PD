@@ -72,7 +72,7 @@ def render(rows, seqs, out_path, n_frames, show_label=True, titles=None):
     titles = titles or [
         f"class {int(r.sev)}  (patient {int(r.patient):03d})" if show_label else "class ?" for r in rows
     ]
-    for ax, r, (x, y), title in zip(axes, rows, views, titles):
+    for ax, r, _, title in zip(axes, rows, views, titles):
         ax.set_xlim(-1.0, 1.0)
         ax.set_ylim(-0.1, 1.9)
         ax.set_aspect("equal")

@@ -1,31 +1,29 @@
-import numpy as np
-from pathlib import Path
-from collections import defaultdict
+import json
 import random
 import time
-import json
+from collections import defaultdict
+from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 import wandb
-import pytorch_lightning as pl
 from pytorch_lightning.callbacks import Callback
 from smplx.body_models import SMPL
 
-from thesis.src.model_backbones import generate_x0
-from thesis.src.generate_prior import generate_label_prior
-from thesis.src.sample import generate_trajectories
+from thesis.src.dataloader import walking_strata_label_path
 from thesis.src.evaluate_smpl import SMPLEvaluator
+from thesis.src.generate_prior import generate_label_prior
+from thesis.src.model_backbones import generate_x0
+from thesis.src.sample import generate_trajectories
 from thesis.src.utils.pipeline_utils import (
-    format_and_convert,
     evaluate_and_plot_distributions,
+    format_and_convert,
     render_anchor_gifs,
     without_per_class_label_metrics,
 )
-from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
-from thesis.src.dataloader import walking_strata_label_path
-
+from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
 
 # Canonical anchor presets for cross-run deterministic evaluation comparisons
 FIXED_ANCHOR_PRESETS = {
@@ -76,7 +74,8 @@ class EpochAndValPrintCallback(Callback):
             if label_acc is not None:
                 acc_val = f"{label_acc.item() * 100.0:.2f}%"
                 print(
-                    f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg{w1_str} | Val Trans MSE: {trans_mse_val} | Val Label Acc: {acc_val}"
+                    f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg{w1_str} | Val Trans MSE: {trans_mse_val} | "
+                    f"Val Label Acc: {acc_val}"
                 )
             else:
                 print(f"Epoch {epoch:03d} | Val MPJAE: {mpjae_val} deg{w1_str} | Val Trans MSE: {trans_mse_val}")
@@ -122,7 +121,7 @@ class WandBEvaluationCallback(Callback):
 
         # Load walking strata mapping for full-sequence evaluation (always 200f)
         # Strata of the evaluated windows (same file as the dataloader; fails loudly when missing)
-        with open(walking_strata_label_path(self.cfg), "r") as f:
+        with open(walking_strata_label_path(self.cfg)) as f:
             self.strata_map = json.load(f)
 
     def _normalize_key(self, key_str):
@@ -168,8 +167,8 @@ class WandBEvaluationCallback(Callback):
                     )
                     for k, v in batch.items()
                 }
-                l = single_sequence["seq_len"][0].item()
-                raw_trans_seq = single_sequence["trans"][0, :l]
+                length = single_sequence["seq_len"][0].item()
+                raw_trans_seq = single_sequence["trans"][0, :length]
 
                 # Map to physical coordinates before calculating travel displacement
                 norm_trans_enabled = getattr(pl_module, "normalize_trans", getattr(pl_module, "normalize", False))
@@ -243,7 +242,8 @@ class WandBEvaluationCallback(Callback):
                         used_keys.add(preset_k)
                     else:
                         print(
-                            f"  [Warning] Fixed anchor key '{preset_k}' for target '{target_k}' not found in validation set; falling back to random sampling."
+                            f"  [Warning] Fixed anchor key '{preset_k}' for target '{target_k}' not found in "
+                            f"validation set; falling back to random sampling."
                         )
 
             # Sample 4 severity classes (0, 1, 2, 3) from Steady_Mobile stratum (if not already filled)
@@ -371,7 +371,8 @@ class WandBEvaluationCallback(Callback):
             label_name = f"Stratum {sev_key}" if is_stratum else f"Severity Class {sev_key} (Steady Mobile)"
             print(f"  -> Locked {anchor_type_str} (Seed {seed}) for {label_name}")
             print(
-                f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: {disp_val:.2f}m"
+                f"  ----> Key: {single_sequence['key']} - #Frames: {single_sequence['seq_len']} - Net Disp: "
+                f"{disp_val:.2f}m"
             )
 
     def on_validation_epoch_end(self, trainer, pl_module):

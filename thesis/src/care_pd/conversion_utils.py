@@ -1,6 +1,7 @@
 """TODO: Add proper citation for CARE-PD repo and authorship of code."""
 
 import warnings
+
 import numpy as np
 
 with warnings.catch_warnings():
@@ -15,8 +16,8 @@ with warnings.catch_warnings():
         np.str = str
 
 import torch
-from scipy.spatial.transform import Rotation as R
 from scipy.signal import savgol_filter
+from scipy.spatial.transform import Rotation as R
 
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -56,7 +57,7 @@ def get_perpendicular_in_dir_of_nose(vec1, vec2, pose):
     return res / np.linalg.norm(res)  # vector of length 1
 
 
-def get_rotation_matrix(vec1, vec2=np.array(([[1, 0, 0], [0, 0, 1], [0, 1, 0]])), weights=[0.8, 1, 0.6]):
+def get_rotation_matrix(vec1, vec2=np.array([[1, 0, 0], [0, 0, 1], [0, 1, 0]]), weights=[0.8, 1, 0.6]):
     """get rotation matrix between two sets of vectors using scipy vector sets of shape N x 3"""
     r = R.align_vectors(vec2, vec1, weights=weights)
     return r[0].as_matrix()
@@ -65,7 +66,7 @@ def get_rotation_matrix(vec1, vec2=np.array(([[1, 0, 0], [0, 0, 1], [0, 1, 0]]))
 def transform_seq_so_it_has_no_slope_h36m(
     seq, n_frames_est_mov_dir=15, window_size=90, polynomial=4, return_rot_matrices=False
 ):
-    """Assumes y axis roughly corressponds to height (movement in xz plane is used for trajectory reconstruction"""
+    """Assumes y axis roughly corresponds to height (movement in xz plane is used for trajectory reconstruction"""
     centered_seq = seq.copy()
     for frame in range(centered_seq.shape[0]):
         centered_seq[frame, :, :] -= seq[frame, 0, :]
@@ -88,7 +89,7 @@ def transform_seq_so_it_has_no_slope_h36m(
     sacrum_locs = seq[:, 0, :]
     n = n_frames_est_mov_dir
     m_dir = sacrum_locs[n:] - sacrum_locs[:-n]
-    m_dir = np.pad(m_dir, ((0, n), (0, 0)), mode="edge")  # Reapeat last value n times so it's the same len as seq
+    m_dir = np.pad(m_dir, ((0, n), (0, 0)), mode="edge")  # Repeat last value n times so it's the same len as seq
     for i, m_dir_est in enumerate(m_dir):
         if standing_still_mask[i] or np.linalg.norm(m_dir[i]) < n * 0.004 or i >= len(m_dir) - n:
             m_dir[i] = mov_dir_ests2[i]
@@ -143,7 +144,6 @@ def qrot(q, v):
     assert q.shape[:-1] == v.shape[:-1]
 
     original_shape = list(v.shape)
-    # print(q.shape)
     q = q.contiguous().view(-1, 4)
     v = v.contiguous().view(-1, 3)
 

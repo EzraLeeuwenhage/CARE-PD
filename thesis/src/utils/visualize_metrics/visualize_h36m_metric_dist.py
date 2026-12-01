@@ -1,7 +1,7 @@
 import matplotlib.pyplot as plt
-import seaborn as sns
-import pandas as pd
 import numpy as np
+import pandas as pd
+import seaborn as sns
 
 
 # ---------------------------------------------------------
@@ -119,7 +119,7 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
         y_range = max(y_max - y_min, 1e-5)
         ax.set_ylim(y_min - (y_range * 0.05), y_max + (y_range * 0.35))
 
-        x_ticks = [l.get_text() for l in ax.get_xticklabels()]
+        x_ticks = [tick.get_text() for tick in ax.get_xticklabels()]
         for x_idx, label_text in enumerate(x_ticks):
             sev_name = label_text.split("\n")[0]
 

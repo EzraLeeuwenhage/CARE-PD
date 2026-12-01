@@ -1,6 +1,7 @@
-import numpy as np
 from pathlib import Path
+
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -181,8 +182,7 @@ def render_h36m_trail(
             ax.plot(mk[:, 0], mk[:, 1], color="#c8c7c2", lw=0.6)
             ax.text(mk[0, 0], mk[0, 1] - 0.03, f"{m:.0f} m", fontsize=5.5, color="#898781", ha="center", va="top")
         frames = list(range(0, seq.shape[0], every))
-        for k, t in enumerate(frames[::-1]):  # back to front: later (darker) copies on top
-            k = len(frames) - 1 - k
+        for k in reversed(range(len(frames))):  # back to front: later (darker) copies on top
             p2 = project_ortho(seq[frames[k]], elev, azim)
             alpha, c = 0.3 + 0.7 * k / max(len(frames) - 1, 1), color
             if frame_colors is not None:

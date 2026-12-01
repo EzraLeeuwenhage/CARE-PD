@@ -17,16 +17,17 @@ if not hasattr(np, "bool"):
     np.unicode = str
     np.str = str
 
-import os
-import torch
-import joblib
-from pathlib import Path
-from tqdm.auto import tqdm
-from smplx.lbs import vertices2joints
-from smplx.body_models import SMPL
-from types import SimpleNamespace
 import argparse
+import os
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import joblib
+import torch
+from smplx.body_models import SMPL
+from smplx.lbs import vertices2joints
+from tqdm.auto import tqdm
 
 from thesis.src.care_pd.conversion_utils import (
     _DEVICE,
@@ -36,7 +37,7 @@ from thesis.src.care_pd.conversion_utils import (
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 
-""" 
+"""
 Adapted code, based on CARE-PD repo, for converting SMPL data to H36M format.
  """
 

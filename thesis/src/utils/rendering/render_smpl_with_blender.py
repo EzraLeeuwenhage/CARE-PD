@@ -8,20 +8,21 @@ You can execute this script directly from your normal Python 3.9 environment:
 
     # Render a full sequence:
     python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000"
-    
+
     # Render a single frame:
     python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000" --frame_idx 15
 
-It automatically detects if it is running in standard Python or Blender Python 
+It automatically detects if it is running in standard Python or Blender Python
 and routes the execution accordingly.
 """
 
-import sys
 import argparse
-import subprocess
-import numpy as np
 import math
+import subprocess
+import sys
 from pathlib import Path
+
+import numpy as np
 
 # If bpy imports successfully, we are running inside Blender's embedded Python.
 # If it fails, we are in the normal Python 3.9 environment.
@@ -242,10 +243,10 @@ def trigger_blender_subprocess(args):
     if args.frame_idx is not None:
         cmd.extend(["--frame_idx", str(args.frame_idx)])
 
-    print(f"\n[Python 3.9] Triggering Blender Subprocess...")
+    print("\n[Python 3.9] Triggering Blender Subprocess...")
     try:
         subprocess.run(cmd, check=True)
-        print(f"\n[Python 3.9] Render Process Complete!")
+        print("\n[Python 3.9] Render Process Complete!")
     except subprocess.CalledProcessError as e:
         print(f"\n[Python 3.9] ERROR: Blender process failed with exit code {e.returncode}")
     finally:

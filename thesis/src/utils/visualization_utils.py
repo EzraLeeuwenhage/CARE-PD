@@ -1,9 +1,10 @@
 from pathlib import Path
 from typing import Union
+
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
-import numpy as np
 from scipy.spatial.transform import Rotation
 
 
@@ -163,7 +164,9 @@ def plot_sequence_length_distributions(
 def plot_stationary_sequence_eval_metrics(
     stationary_records, distances_df, output_dir, show_outliers=False, min_travel=0.5
 ):
-    """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics without severity class separation."""
+    """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics
+    without severity class separation.
+    """
     df = pd.DataFrame(stationary_records)
     if df.empty:
         print("[Stationary Plot] No stationary records available to plot.")
@@ -258,7 +261,7 @@ def plot_stationary_sequence_eval_metrics(
             y_range = max(y_max_auto - y_min_auto, 1e-5)
             ax.set_ylim(y_min_auto - (y_range * 0.05), y_max_auto + (y_range * 0.32))
 
-            x_ticks = [l.get_text() for l in ax.get_xticklabels()]
+            x_ticks = [tick.get_text() for tick in ax.get_xticklabels()]
             for x_idx, label_text in enumerate(x_ticks):
                 sev_name = label_text.split("\n")[0]
                 match = distances_df[
@@ -386,9 +389,6 @@ def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
     euler_deg = rot.as_euler("xyz", degrees=True)
     unwrapped_rad = np.unwrap(np.radians(euler_deg[:, axis_idx]))
     return np.degrees(unwrapped_rad)
-
-
-from thesis.src.walking_strata import REPORT_NAMES as STRATA_DISPLAY  # report names
 
 
 def plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, out_path, seams=(), fps=30):

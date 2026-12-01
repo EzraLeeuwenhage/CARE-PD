@@ -1,10 +1,11 @@
-import numpy as np
 import json
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
-import matplotlib.pyplot as plt
 from scipy.stats import pearsonr
-from pathlib import Path
 
 
 def analyze_veering_confounders(npz_path, labels_path):
@@ -15,7 +16,7 @@ def analyze_veering_confounders(npz_path, labels_path):
     else:
         data = {k: np.array(data[k]) for k in data.files}
 
-    with open(labels_path, "r") as f:
+    with open(labels_path) as f:
         key_to_severity = json.load(f)["key_to_severity"]
 
     records = []
@@ -57,7 +58,7 @@ def analyze_veering_confounders(npz_path, labels_path):
 
     # Statistical analysis of correlation
     corr, p_val = pearsonr(df["Total Z-Distance (m)"], df["Max Absolute Veering (m)"])
-    print(f"\n[STATISTICS]")
+    print("\n[STATISTICS]")
     print(f"Correlation between Z-Distance and Raw Veering: {corr:.3f} (p={p_val:.3e})")
     if corr > 0.5:
         print("-> STRONG CONFOUNDER DETECTED: Veering is heavily dependent on distance walked.")

@@ -1,11 +1,11 @@
-import os
-
-import torch
-import numpy as np
-from scipy.signal import find_peaks
-import pickle
 import json
+import os
+import pickle
 from pathlib import Path
+
+import numpy as np
+import torch
+from scipy.signal import find_peaks
 
 
 class H36MEvaluator:
@@ -204,7 +204,8 @@ class H36MEvaluator:
 
         if len(peaks_info) < 2:
             print(
-                f"  Warning: Sequence '{clip_id}' too short or no heel strikes detected (T={T}, peaks={len(peaks_info)}). Returning NaN metrics."
+                f"  Warning: Sequence '{clip_id}' too short or no heel strikes detected (T={T}, "
+                f"peaks={len(peaks_info)}). Returning NaN metrics."
             )
             for m in self.nan_metrics:
                 metrics[m] = np.nan
@@ -345,7 +346,7 @@ class H36MEvaluator:
     def process_dataset(self, filepath, labels_path):
         """Extracts metrics for all sequences from a disk file."""
         print(f"\nProcessing dataset: {filepath}")
-        with open(labels_path, "r") as f:
+        with open(labels_path) as f:
             key_to_severity = json.load(f)["key_to_severity"]
 
         data = self._load_dataset(filepath)

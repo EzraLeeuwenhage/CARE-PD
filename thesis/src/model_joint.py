@@ -1,22 +1,22 @@
 import math
+
 import torch
 import torch.nn.functional as F
 
 from thesis.src.generate_prior import generate_label_prior
 from thesis.src.loss import KinematicWeightedPoseLoss
-from thesis.src.utils.pipeline_utils import compute_label_diagnostics, without_per_class_label_metrics
-from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_backbones import (
-    JointBaselineBackbone,
     FlowHead,
+    JointBaselineBackbone,
     JumpHead,
+    add,
     generate_x0,
     mask,
-    add,
-    sub,
     mul,
-    add_noise,
+    sub,
 )
+from thesis.src.model_conditional import ConditionalBaselineModel
+from thesis.src.utils.pipeline_utils import compute_label_diagnostics, without_per_class_label_metrics
 
 
 def ctmc_jump_step(y_current, logits, tau, dt, num_classes):
@@ -488,11 +488,11 @@ class JointBaselineModel(ConditionalBaselineModel):
         gt_pose_list, gen_pose_list, gt_trans_list, gen_trans_list = [], [], [], []
 
         for i in range(batch_size):
-            l = seq_len[i].item()
-            gt_pose_list.append(gt_pose[i : i + 1, self.prefix_len : l])
-            gen_pose_list.append(gen_pose[i : i + 1, self.prefix_len : l])
-            gt_trans_list.append(gt_trans[i : i + 1, self.prefix_len : l])
-            gen_trans_list.append(gen_trans[i : i + 1, self.prefix_len : l])
+            length = seq_len[i].item()
+            gt_pose_list.append(gt_pose[i : i + 1, self.prefix_len : length])
+            gen_pose_list.append(gen_pose[i : i + 1, self.prefix_len : length])
+            gt_trans_list.append(gt_trans[i : i + 1, self.prefix_len : length])
+            gen_trans_list.append(gen_trans[i : i + 1, self.prefix_len : length])
 
         # Move pose to CPU, keep trans on GPU
         gt_pose_flat = torch.cat(gt_pose_list, dim=1).cpu()
@@ -533,7 +533,9 @@ class JointBaselineModel(ConditionalBaselineModel):
         self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
 
     def on_validation_epoch_end(self):
-        """Logs distribution-distance metrics and epoch-level label diagnostics (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN)."""
+        """Logs distribution-distance metrics and epoch-level label diagnostics
+        (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN).
+        """
         super().on_validation_epoch_end()
         buf = getattr(self, "_val_label_buffer", None)
         if not buf or not buf["y_true"]:
@@ -552,7 +554,10 @@ class JointBaselineModel(ConditionalBaselineModel):
             self.log(k, float(v), on_step=False, on_epoch=True)
 
         if not self.trainer.sanity_checking:
-            fmt = lambda k: f"{diagnostics[k]:.3f}" if k in diagnostics else "N/A"
+
+            def fmt(k):
+                return f"{diagnostics[k]:.3f}" if k in diagnostics else "N/A"
+
             print(
                 f"Epoch {self.current_epoch + 1:03d} | Val Labels | Bal Acc: {fmt('val_labels/balanced_accuracy')} | "
                 f"Macro F1: {fmt('val_labels/macro_f1')} | Macro AUC: {fmt('val_labels/macro_roc_auc')} | "

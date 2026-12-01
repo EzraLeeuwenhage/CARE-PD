@@ -1,10 +1,12 @@
 import json
 import os
-import torch
-import numpy as np
 from collections import defaultdict
 from pathlib import Path
+
+import numpy as np
+import torch
 from scipy.spatial.transform import Rotation
+
 from thesis.src.utils.geometry_utils import pose_to_rmat
 
 
@@ -133,7 +135,6 @@ class SMPLEvaluator:
         omega_t = rotvecs * self.fps  # rad/s
         a_t = np.linalg.norm(omega_t, axis=-1)  # (T-1, J) in rad/s
 
-        N = a_t.shape[0]
         RAD2DEG = 180.0 / np.pi
         f = np.fft.rfftfreq(self.nfft, d=1.0 / self.fps)
 
@@ -315,7 +316,7 @@ class SMPLEvaluator:
 
     def evaluate_and_cache(self, gt_npz_path, gen_npz_path, labels_path, cache_output_path):
         """Loads unified GT/Gen datasets from disk, computes metrics, and caches results to JSON."""
-        with open(labels_path, "r") as f:
+        with open(labels_path) as f:
             labels = json.load(f)["key_to_severity"]
 
         gt_data = np.load(gt_npz_path, allow_pickle=True)
@@ -360,7 +361,10 @@ if __name__ == "__main__":
     for severity, metrics in smpl_summary.items():
         print(
             f"  -> {severity:<10}: MPJAE = {np.degrees(metrics['Overall']):.2f}° | "
-            f"Ankle Brady (GT/Gen) = {metrics['GT_Ankle_Bradykinesia']:.1f} / {metrics['Gen_Ankle_Bradykinesia']:.1f} deg/s·Hz | "
-            f"Spine Rigidity (GT/Gen) = {metrics['GT_Spine_Rigidity']:.1f} / {metrics['Gen_Spine_Rigidity']:.1f} deg/s·Hz | "
-            f"Wrist Jitter (GT/Gen) = {metrics['GT_Wrist_Smoothness_AUC']:.1f}% / {metrics['Gen_Wrist_Smoothness_AUC']:.1f}%"
+            f"Ankle Brady (GT/Gen) = {metrics['GT_Ankle_Bradykinesia']:.1f} / {metrics['Gen_Ankle_Bradykinesia']:.1f} "
+            f"deg/s·Hz | "
+            f"Spine Rigidity (GT/Gen) = {metrics['GT_Spine_Rigidity']:.1f} / {metrics['Gen_Spine_Rigidity']:.1f} "
+            f"deg/s·Hz | "
+            f"Wrist Jitter (GT/Gen) = {metrics['GT_Wrist_Smoothness_AUC']:.1f}% / "
+            f"{metrics['Gen_Wrist_Smoothness_AUC']:.1f}%"
         )

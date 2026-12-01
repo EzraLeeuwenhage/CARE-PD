@@ -1,4 +1,5 @@
 import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -24,9 +25,9 @@ class PrefixFeatureExtractor(nn.Module):
         super().__init__()
         self.prefix_len = prefix_len
         self.eps = eps
-        # 3 (v_mean) + 3 (v_tail) + 3 (v_surge) + 1 (v_surge_mag) + 1 (log_norm_vel_std)
-        # + 1 (log_leg_pose_std_norm) + 1 (log_pelvis_rot_std) + 1 (log_leg_to_upper_ratio)
-        # + 1 (lr_asymmetry) + 1 (spine_sagittal_lean) + 1 (log_leg_vel) + 1 (leg_vel_surge) = 18 dims
+        # 18 features. Three values each: v_mean, v_tail, v_surge. One value each: v_surge_mag,
+        # log_norm_vel_std, log_leg_pose_std_norm, log_pelvis_rot_std, log_leg_to_upper_ratio,
+        # lr_asymmetry, spine_sagittal_lean, log_leg_vel, leg_vel_surge
         self.out_dim = 18
         # BatchNorm1d standardizes each of the 18 heterogeneous features independently across the dataset
         self.norm = nn.BatchNorm1d(self.out_dim, eps=1e-4, momentum=0.05)

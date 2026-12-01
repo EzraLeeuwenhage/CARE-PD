@@ -1,7 +1,7 @@
 import math
+
 import torch
 import torch.nn as nn
-import pytorch_lightning as pl
 
 from thesis.src.generate_prior import generate_adaptive_motion_prior, generate_pose_prior, generate_trans_prior
 

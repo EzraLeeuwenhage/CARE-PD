@@ -17,6 +17,7 @@ import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+
 import numpy as np
 
 from thesis.src.dataloader import (
@@ -46,9 +47,9 @@ SHARED_EVAL_SEVERITIES = (3,)  # test sequences of these classes are also copied
 
 
 def load_metadata():
-    with open(STRATA_JSON, "r") as f:
+    with open(STRATA_JSON) as f:
         key_to_stratum = json.load(f)
-    with open(LABELS_JSON, "r") as f:
+    with open(LABELS_JSON) as f:
         meta = json.load(f)
         key_to_sev = meta.get("key_to_severity", meta)
     with np.load(DATA_PATH, allow_pickle=True) as npz:
@@ -105,7 +106,8 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
             sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
             rare_str = " ".join(f"{s[:8]}={str_c.get(s, 0):<3}" for s in ALL_STRATA[1:])
             print(
-                f"  {s_name.upper():<5} | {len(stats[s_name]['patients']):>2} pts {len(ks):>5} seqs | sev {sev_str} | {rare_str}"
+                f"  {s_name.upper():<5} | {len(stats[s_name]['patients']):>2} pts {len(ks):>5} seqs | sev {sev_str} | "
+                f"{rare_str}"
             )
             print(f"        patients: {', '.join(stats[s_name]['patients'])}")
     print()
@@ -115,7 +117,8 @@ def verify_dataset_splits(cfg, key_to_sev):
     """Instantiates the real datasets for each generation mode and checks cross-split patient leakage."""
     print("=" * 100)
     print(
-        f"DATASET LEAKAGE CHECK (eval_split={cfg['training'].get('eval_split')}, test_split={cfg['training'].get('test_split')})"
+        f"DATASET LEAKAGE CHECK (eval_split={cfg['training'].get('eval_split')}, "
+        f"test_split={cfg['training'].get('test_split')})"
     )
     print("=" * 100)
     for gen_mode in ["ar_rollout", "one_shot"]:
@@ -154,7 +157,8 @@ def verify_dataset_splits(cfg, key_to_sev):
             sev_c = Counter(key_to_sev.get(normalize_clip_key(k), 0) for k in split_keys[m])
             sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
             print(
-                f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs | sev {sev_str} | {', '.join(pids[m])}"
+                f"   {m.upper():<5} {len(pids[m]):>2} patients / {len(split_keys[m]):>5} seqs | sev {sev_str} | "
+                f"{', '.join(pids[m])}"
             )
     print()
 

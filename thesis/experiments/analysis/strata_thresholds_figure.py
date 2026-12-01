@@ -37,7 +37,8 @@ def main():
     rise, disp, mean_v = np.array(rise), np.array(disp), np.array(mean_v)
     print(
         f"{len(disp)} sequences; slow starters: {len(rise)}, rise >= 0.4: {(rise >= 0.4).sum()} "
-        f"({100 * (rise >= 0.4).mean():.0f}%), median rise {np.median(rise):.2f} m/s, range {rise.min():.2f}-{rise.max():.2f}"
+        f"({100 * (rise >= 0.4).mean():.0f}%), median rise {np.median(rise):.2f} m/s, range "
+        f"{rise.min():.2f}-{rise.max():.2f}"
     )
     print(
         f"displacement < 0.65 m: {(disp < ws.MIN_TRAVEL).sum()}, gap: "

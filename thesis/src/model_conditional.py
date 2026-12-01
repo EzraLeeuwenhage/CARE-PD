@@ -1,24 +1,23 @@
 import math
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import pytorch_lightning as pl
 
+import numpy as np
+import pytorch_lightning as pl
+import torch
+import torch.nn.functional as F
+
+from thesis.src.backbone_spatiotemporal import SpatioTemporalBackbone
 from thesis.src.dataloader import MotionNormalizer
 from thesis.src.evaluate_smpl import SMPLEvaluator
-from thesis.src.loss import KinematicWeightedPoseLoss, JOINT_MPJAE_WEIGHTS
+from thesis.src.loss import JOINT_MPJAE_WEIGHTS, KinematicWeightedPoseLoss
 from thesis.src.model_backbones import (
     ConditionalBaselineBackbone,
     FlowHead,
+    add,
     generate_x0,
     mask,
-    add,
-    sub,
     mul,
-    add_noise,
+    sub,
 )
-from thesis.src.backbone_spatiotemporal import SpatioTemporalBackbone
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 
@@ -79,7 +78,8 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         self.evaluator = SMPLEvaluator(num_workers=self.num_workers)
 
-        # Checkpoint selection: macro W1 over classes 0-2 (H36M + SMPL features) + class-3 normalized energy distance monitor
+        # Checkpoint selection: macro W1 over classes 0-2 (H36M + SMPL features)
+        # + class-3 normalized energy distance monitor
         self.selection_tracker = SelectionMetricTracker(min_travel=cfg["windowing"].get("min_z_travel", 0.5))
 
         self.pose_loss_fn = KinematicWeightedPoseLoss(
@@ -411,8 +411,8 @@ class ConditionalBaselineModel(pl.LightningModule):
         last_gt_p, last_gen_p = [], []
         last_gt_t, last_gen_t = [], []
         for i in range(batch["pose"].shape[0]):
-            l = seq_lens[i].item()
-            n_wins = (l - prefix_len) // step_size
+            length = seq_lens[i].item()
+            n_wins = (length - prefix_len) // step_size
             if n_wins >= 2:
                 w_start = prefix_len + (n_wins - 1) * step_size
                 w_end = w_start + step_size
@@ -459,11 +459,11 @@ class ConditionalBaselineModel(pl.LightningModule):
 
         gt_pose_list, gen_pose_list, gt_trans_list, gen_trans_list = [], [], [], []
         for i in range(batch_size):
-            l = seq_len[i].item()
-            gt_pose_list.append(gt_pose[i : i + 1, self.prefix_len : l])
-            gen_pose_list.append(gen_pose[i : i + 1, self.prefix_len : l])
-            gt_trans_list.append(gt_trans[i : i + 1, self.prefix_len : l])
-            gen_trans_list.append(gen_trans[i : i + 1, self.prefix_len : l])
+            length = seq_len[i].item()
+            gt_pose_list.append(gt_pose[i : i + 1, self.prefix_len : length])
+            gen_pose_list.append(gen_pose[i : i + 1, self.prefix_len : length])
+            gt_trans_list.append(gt_trans[i : i + 1, self.prefix_len : length])
+            gen_trans_list.append(gen_trans[i : i + 1, self.prefix_len : length])
 
         gt_pose_flat = torch.cat(gt_pose_list, dim=1).cpu()
         gen_pose_flat = torch.cat(gen_pose_list, dim=1).cpu()

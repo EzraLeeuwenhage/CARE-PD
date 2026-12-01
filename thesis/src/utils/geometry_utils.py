@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 from smplx.lbs import vertices2joints
-from scipy.spatial.transform import Rotation as R
+
 from thesis.src.care_pd.conversion_utils import axis_angle_to_matrix
 
 

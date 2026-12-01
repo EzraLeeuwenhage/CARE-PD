@@ -3,30 +3,31 @@ Unified preprocessing logic for SMPL input.
 Converts raw SMPL sequences to Canonicalized 3D Axis-Angle and 6D Continuous Rotations.
 """
 
+import argparse
 import os
 import sys
-import torch
+from pathlib import Path
+from types import SimpleNamespace
+
 import joblib
 import numpy as np
-import argparse
-from pathlib import Path
-from tqdm.auto import tqdm
-from smplx.lbs import vertices2joints
-from smplx.body_models import SMPL
-from types import SimpleNamespace
+import torch
 from scipy.spatial.transform import Rotation as R
+from smplx.body_models import SMPL
+from smplx.lbs import vertices2joints
+from tqdm.auto import tqdm
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from thesis.src.care_pd.conversion_utils import (
     _DEVICE,
+    axis_angle_to_matrix,
     generate_smpl_in_world,
-    transform_seq_so_it_has_no_slope_h36m,
+    matrix_to_rotation_6d,
     qbetween_np,
     qrot_np,
     quat_to_scipy,
-    axis_angle_to_matrix,
-    matrix_to_rotation_6d,
+    transform_seq_so_it_has_no_slope_h36m,
 )
 
 

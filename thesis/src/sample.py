@@ -1,7 +1,8 @@
-import torch
-import numpy as np
-from tqdm.auto import tqdm
 from pathlib import Path
+
+import numpy as np
+import torch
+from tqdm.auto import tqdm
 
 from thesis.src.utils.pipeline_utils import compute_label_diagnostics, unpack_inference_outputs
 
@@ -77,9 +78,9 @@ def generate_trajectories(
 
         # Store unpadded ground truth sequences
         for b_idx in range(batch_size):
-            l = batch["seq_len"][b_idx].item()
-            all_gt_pose.append(batch_gt_pose[b_idx : b_idx + 1, :l].cpu())
-            all_gt_trans.append(batch_gt_trans[b_idx : b_idx + 1, :l].cpu())
+            length = batch["seq_len"][b_idx].item()
+            all_gt_pose.append(batch_gt_pose[b_idx : b_idx + 1, :length].cpu())
+            all_gt_trans.append(batch_gt_trans[b_idx : b_idx + 1, :length].cpu())
         all_gt_severities.extend(batch["severity"].cpu().tolist())
 
         if is_joint_model and model.gen_mode == "one_shot":
@@ -111,9 +112,9 @@ def generate_trajectories(
 
         # Store unpadded synthetic sequences
         for b_idx in range(batch_size):
-            l = batch["seq_len"][b_idx].item()
-            all_gen_pose.append(gen_pose[b_idx : b_idx + 1, :l].cpu())
-            all_gen_trans.append(gen_trans[b_idx : b_idx + 1, :l].cpu())
+            length = batch["seq_len"][b_idx].item()
+            all_gen_pose.append(gen_pose[b_idx : b_idx + 1, :length].cpu())
+            all_gen_trans.append(gen_trans[b_idx : b_idx + 1, :length].cpu())
 
     return {
         "gt": {"pose": all_gt_pose, "trans": all_gt_trans},

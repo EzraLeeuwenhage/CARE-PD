@@ -44,7 +44,8 @@ class SelectionMetricTracker:
       features, then macro-averaged over `w1_classes` (default 0, 1, 2) on mobile sequences only.
     - Class-3 monitor (not used for selection): normalized energy distance (scipy energy distance / GT std,
       averaged over the stationary features) on all class-3 sequences, plus a noise floor = normalized energy
-      distance between random halves of the GT class-3 sequences. A generated score near the floor means "indistinguishable at this sample size".
+      distance between random halves of the GT class-3 sequences. A generated score near the floor means
+      "indistinguishable at this sample size".
 
     GT sequences are binned by the GT label, generated sequences by the generated label. GT features are cached
     by sequence key, so only generated sequences pay for the SMPL -> H36M forward pass in later epochs.
@@ -136,10 +137,10 @@ class SelectionMetricTracker:
         lens = [int(seq_len[i]) for i in range(n)]
         keys = list(keys) if isinstance(keys, (list, tuple)) else [None] * n
         self._add_sequences(
-            [gt_pose[i, :l] for i, l in enumerate(lens)],
-            [gen_pose[i, :l] for i, l in enumerate(lens)],
-            [gt_trans[i, :l] for i, l in enumerate(lens)],
-            [gen_trans[i, :l] for i, l in enumerate(lens)],
+            [gt_pose[i, :n] for i, n in enumerate(lens)],
+            [gen_pose[i, :n] for i, n in enumerate(lens)],
+            [gt_trans[i, :n] for i, n in enumerate(lens)],
+            [gen_trans[i, :n] for i, n in enumerate(lens)],
             [int(s) for s in gt_sev],
             [int(s) for s in gen_sev],
             keys,

@@ -1,46 +1,45 @@
+import json
 import os
 import re
+from collections import defaultdict
+from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import json
-from pathlib import Path
-import yaml
 import torch
-from collections import defaultdict
+import yaml
+from joblib import Parallel, delayed
 from sklearn.metrics import (
-    confusion_matrix,
     balanced_accuracy_score,
-    cohen_kappa_score,
     classification_report,
+    cohen_kappa_score,
+    confusion_matrix,
     f1_score,
     precision_recall_fscore_support,
     roc_auc_score,
     roc_curve,
 )
-import matplotlib.pyplot as plt
-from joblib import Parallel, delayed
-
 from smplx.body_models import SMPL
+
+from thesis.src.evaluate_distributions import DistributionComparator
 from thesis.src.evaluate_h36m import H36MEvaluator
 from thesis.src.evaluate_smpl import SMPLEvaluator
-from thesis.src.evaluate_distributions import DistributionComparator
 from thesis.src.generate_prior import generate_motion_prior
 from thesis.src.utils.geometry_utils import batched_forward_to_h36m
-
 from thesis.src.utils.rendering.render_h36m_gif import render_three_way_gif
+from thesis.src.utils.visualization_utils import (
+    plot_anchor_kinematics_1d,
+    plot_sequence_length_distributions,
+    plot_stationary_sequence_eval_metrics,
+)
 from thesis.src.utils.visualize_metrics.visualize_h36m_metric_dist import (
     plot_pd_feature_comparison_plots,
     prepare_combined_dataframe,
 )
 from thesis.src.utils.visualize_metrics.visualize_smpl_metric_dist import (
-    plot_smpl_mpjae,
     plot_clinical_metric_distributions,
-)
-from thesis.src.utils.visualization_utils import (
-    plot_stationary_sequence_eval_metrics,
-    plot_sequence_length_distributions,
-    plot_anchor_kinematics_1d,
+    plot_smpl_mpjae,
 )
 
 
@@ -52,7 +51,7 @@ def validate_config(cfg):
 
 
 def load_config(CONFIG_PATH="thesis/configs/spatiotemporal_3d.yaml"):
-    with open(CONFIG_PATH, "r") as f:
+    with open(CONFIG_PATH) as f:
         cfg = yaml.safe_load(f)
     validate_config(cfg)
     model_name = cfg["model"]["name"]
@@ -279,9 +278,9 @@ def render_anchor_gifs(
         gt_sev_val = int(anchor_data["batch"]["severity"][0].item())
 
         # Extract valid unpadded frames based on sequence length
-        l = anchor_data["batch"]["seq_len"][0].item()
-        gt_full_pose = anchor_data["batch"]["pose"][0, :l]
-        gt_full_trans = anchor_data["batch"]["trans"][0, :l]
+        length = anchor_data["batch"]["seq_len"][0].item()
+        gt_full_pose = anchor_data["batch"]["pose"][0, :length]
+        gt_full_trans = anchor_data["batch"]["trans"][0, :length]
 
         # Denormalize ground truth and integrate velocities to match generated physical output
         norm_pose_enabled = getattr(pl_module, "normalize_pose", getattr(pl_module, "normalize", False))
@@ -295,14 +294,14 @@ def render_anchor_gifs(
             gt_full_trans = torch.cumsum(gt_full_trans, dim=0)
             gt_full_trans = gt_full_trans + anchor_data["batch"]["root_pos_0"][0]
 
-        gen_full_pose = gen_full_pose[0, :l]
-        gen_full_trans = gen_full_trans[0, :l]
+        gen_full_pose = gen_full_pose[0, :length]
+        gen_full_trans = gen_full_trans[0, :length]
 
         # Render 1D Kinematic profile (GT vs Generated)
         kin_path = vis_dir / f"kinematics_1d_{sev_val}_epoch_{display_epoch}.png"
         sev_label = f"Stratum: {str(sev_val).replace('_', ' ')}" if is_stratum else f"Class {sev_val}"
         seams = (
-            list(range(pl_module.AR_window_size, l, pl_module.AR_window_size - pl_module.prefix_len))
+            list(range(pl_module.AR_window_size, length, pl_module.AR_window_size - pl_module.prefix_len))
             if pl_module.gen_mode == "ar_rollout"
             else []
         )
@@ -322,8 +321,8 @@ def render_anchor_gifs(
         # Reconstruct the exact Prior for visualization
         if pl_module.gen_mode == "one_shot":
             # For one-shot inference, use precomputed x_0 from anchor data
-            x0_pose = anchor_data["x_0"]["pose"][0, pl_module.prefix_len : l]
-            x0_trans = anchor_data["x_0"]["trans"][0, pl_module.prefix_len : l]
+            x0_pose = anchor_data["x_0"]["pose"][0, pl_module.prefix_len : length]
+            x0_trans = anchor_data["x_0"]["trans"][0, pl_module.prefix_len : length]
 
             if norm_pose_enabled and getattr(pl_module, "normalizer", None) is not None:
                 x0_pose = pl_module.normalizer.denormalize_pose(x0_pose)
@@ -346,10 +345,10 @@ def render_anchor_gifs(
             prior_trans = gt_full_trans[: pl_module.prefix_len].unsqueeze(0)
 
             curr_idx = pl_module.prefix_len
-            while curr_idx < l:
+            while curr_idx < length:
                 window_prefix_pose = gen_full_pose[curr_idx - pl_module.prefix_len : curr_idx].unsqueeze(0)
                 window_prefix_trans = gen_full_trans[curr_idx - pl_module.prefix_len : curr_idx].unsqueeze(0)
-                target_frames = min(pl_module.AR_window_size - pl_module.prefix_len, l - curr_idx)
+                target_frames = min(pl_module.AR_window_size - pl_module.prefix_len, length - curr_idx)
 
                 use_cumsum = getattr(pl_module, "use_cumsum_prior", False)
                 prior_dict = generate_motion_prior(
@@ -804,7 +803,8 @@ def evaluate_stationary_track(stationary_data, vis_out_dir, num_workers=4, min_t
         }
     else:
         print(
-            "  [Stationary Track] Generated stationary data is empty (e.g. initial baseline). Omitting distance calculation."
+            "  [Stationary Track] Generated stationary data is empty (e.g. initial baseline). Omitting distance "
+            "calculation."
         )
 
     plot_stationary_sequence_eval_metrics(stationary_records, stat_distances_df, vis_out_dir, min_travel=min_travel)

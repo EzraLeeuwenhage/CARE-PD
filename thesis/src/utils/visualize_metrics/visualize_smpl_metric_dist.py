@@ -1,16 +1,16 @@
-import json
 import argparse
-import matplotlib.pyplot as plt
-import seaborn as sns
-import numpy as np
-import pandas as pd
+import json
 from collections import defaultdict
 from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
 from scipy.spatial.transform import Rotation
 
 from thesis.src.evaluate_distributions import DistributionComparator
 from thesis.src.utils.geometry_utils import pose_to_rmat
-
 
 SMPL_JOINT_NAMES = [
     "Pelvis",
@@ -86,7 +86,7 @@ CLINICAL_METRICS_SPECS = [
 def plot_smpl_mpjae(data, output_dir):
     """Plots SMPL MPJAE by category and by individual joint in degrees."""
     if isinstance(data, (str, Path)):
-        with open(data, "r") as f:
+        with open(data) as f:
             data = json.load(f)
 
     raw_dist = data.get("raw_distributions", {})
@@ -197,7 +197,7 @@ def plot_smpl_mpjae(data, output_dir):
 def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show_outliers=False):
     """Plots standalone distribution figures for each SMPL clinical metric."""
     if isinstance(data, (str, Path)):
-        with open(data, "r") as f:
+        with open(data) as f:
             data = json.load(f)
 
     raw_dist = data.get("raw_distributions", {})
@@ -276,7 +276,7 @@ def plot_clinical_metric_distributions(data, output_dir, distances_df=None, show
             y_range = max(y_max_auto - y_min_auto, 1e-5)
             ax.set_ylim(y_min_auto - (y_range * 0.05), y_max_auto + (y_range * 0.30))
 
-            x_ticks = [l.get_text() for l in ax.get_xticklabels()]
+            x_ticks = [tick.get_text() for tick in ax.get_xticklabels()]
             for x_idx, label_text in enumerate(x_ticks):
                 sev_name = label_text.split("\n")[0]
                 match = distances_df[
@@ -317,7 +317,7 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    with open(labels_path, "r") as f:
+    with open(labels_path) as f:
         labels_dict = json.load(f)["key_to_severity"]
 
     gt_data = np.load(gt_npz_path, allow_pickle=True)
@@ -360,7 +360,7 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
         gt_a_t = _compute_angular_speed(gt_dict[k])
         gen_a_t = _compute_angular_speed(gen_dict[k])
 
-        for data_source, a_t, target_dict in [("GT", gt_a_t, gt_spectra), ("Gen", gen_a_t, gen_spectra)]:
+        for a_t, target_dict in [(gt_a_t, gt_spectra), (gen_a_t, gen_spectra)]:
             T = a_t.shape[0]
             if T < 2:
                 continue
@@ -476,7 +476,7 @@ if __name__ == "__main__":
         exit(1)
 
     print(f"Loading cached SMPL evaluation data from: {smpl_path}")
-    with open(smpl_path, "r") as f:
+    with open(smpl_path) as f:
         data_json = json.load(f)
 
     distances_df = None

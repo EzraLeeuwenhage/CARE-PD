@@ -13,7 +13,6 @@ Usage: python -m thesis.experiments.analysis.dataset_overview [--config PATH]
 
 import argparse
 import json
-from collections import defaultdict
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -141,7 +140,7 @@ def stacked(ax, table, col, levels, colors, labels):
     for i, s in enumerate(SPLITS):
         counts = np.array([table[(table.split == s) & (table[col] == v)].sequences.sum() for v in levels])
         left, total = 0.0, counts.sum()
-        for c, n, color in zip(levels, counts, colors):
+        for _, n, color in zip(levels, counts, colors):
             w = 100 * n / total
             ax.barh(i, w, left=left, color=color, height=0.62, edgecolor=SURFACE, linewidth=2)
             if w >= 6:

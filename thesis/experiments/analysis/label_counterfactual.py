@@ -8,7 +8,8 @@ batch and shared by all labels, so the label is the only thing that differs betw
 If the generated displacement barely changes with the label, the label is not what drives the drift.
 
 Output: thesis/results/label_counterfactual/<run>/{per_sequence.csv, summary.csv, label_counterfactual.png}
-Usage: python -m thesis.experiments.analysis.label_counterfactual [--run ref_s0] [--ckpt PATH] [--subset stationary|class3|all]
+Usage: python -m thesis.experiments.analysis.label_counterfactual [--run ref_s0] [--ckpt PATH]
+    [--subset stationary|class3|all]
 """
 
 import argparse
@@ -72,7 +73,7 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
         lens = batch["seq_len"].tolist()
         gt_pose, gt_trans = to_physical(model, batch, batch["pose"], batch["trans"])
-        gt_disp = torch.tensor([planar_disp(gt_trans[i, :l].cpu().numpy()) for i, l in enumerate(lens)])
+        gt_disp = torch.tensor([planar_disp(gt_trans[i, :n].cpu().numpy()) for i, n in enumerate(lens)])
         keep = {
             "stationary": gt_disp < min_travel,
             "class3": batch["severity"].cpu() == 3,
@@ -86,7 +87,7 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
         keys = batch.get("key", [None] * len(lens))
 
         gt_fd = tracker.extract_features(
-            [gt_pose[i, :l] for i, l in enumerate(lens)], [gt_trans[i, :l] for i, l in enumerate(lens)], device
+            [gt_pose[i, :n] for i, n in enumerate(lens)], [gt_trans[i, :n] for i, n in enumerate(lens)], device
         )
         gt_feats += [f for f, _ in gt_fd]
 
@@ -105,7 +106,7 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
             b = dict(batch, severity=torch.full_like(batch["severity"], lab))
             gen_pose, gen_trans = model._run_oneshot_inference(b, num_steps, x_0=x_0)
             gen_fd = tracker.extract_features(
-                [gen_pose[i, :l] for i, l in enumerate(lens)], [gen_trans[i, :l] for i, l in enumerate(lens)], device
+                [gen_pose[i, :n] for i, n in enumerate(lens)], [gen_trans[i, :n] for i, n in enumerate(lens)], device
             )
             gen_feats[lab] += [f for f, _ in gen_fd]
             speed_j = STATIONARY_FEATURES.index("mean_global_walking_speed")

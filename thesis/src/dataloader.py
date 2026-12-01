@@ -4,12 +4,12 @@ import json
 import random
 from collections import defaultdict
 from pathlib import Path
+
 import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from thesis.src.walking_strata import STRATA, check_label_file, classify_training_window
-
 
 _RAW_DATA_CACHE: dict[str, dict[str, np.ndarray]] = {}
 _SPLIT_CACHE: dict[tuple, tuple[dict[str, list[str]], dict[str, dict]]] = {}
@@ -205,7 +205,7 @@ def compute_patient_stratified_splits(
 
     # Count patients per coverage item to order rarity
     item_patient_counts = defaultdict(int)
-    for pid, i_set in patient_items.items():
+    for i_set in patient_items.values():
         for item in i_set:
             item_patient_counts[item] += 1
 
@@ -229,7 +229,7 @@ def compute_patient_stratified_splits(
             if not candidates:
                 continue
 
-            def candidate_score(p):
+            def candidate_score(p, split_name=split_name, item=item):
                 new_items_cnt = len(patient_items[p] - split_items_covered[split_name])
                 item_seqs = patient_item_counts[p][item]
                 budget_penalty = -abs(
@@ -308,7 +308,8 @@ def compute_patient_stratified_splits(
     print(f"ZERO-LEAKAGE SUBJECT-EXCLUSIVE DATASET SPLIT (Patients: {len(all_patients)} | Sequences: {total_seqs:,})")
     print("=" * 104)
     print(
-        f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Sev Classes':<13} | {'Patient IDs'}"
+        f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Sev Classes':<13} | "
+        f"{'Patient IDs'}"
     )
     print("-" * 104)
     for s_name in ["train", "eval", "test"]:
@@ -323,7 +324,8 @@ def compute_patient_stratified_splits(
         id_list = p_list + [f"{p}*" for p in shared_list]
         p_str = ", ".join(id_list[:6]) + ("..." if len(id_list) > 6 else "")
         print(
-            f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / {len(STRATA)} present  | {sev_str:<13} | {p_str}"
+            f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | "
+            f"{strata_cnt:<2} / {len(STRATA)} present  | {sev_str:<13} | {p_str}"
         )
     print("=" * 104)
     if n_shared:
@@ -402,7 +404,7 @@ class BaseSMPLDataset(Dataset):
         if not all_keys:
             raise ValueError(f"No sequences found for prefix: {patient_prefix}")
 
-        with open(self.cfg["data"]["severity_labels_path"], "r") as f:
+        with open(self.cfg["data"]["severity_labels_path"]) as f:
             metadata = json.load(f)
             self.key_to_severity = metadata.get("key_to_severity", metadata)
 
@@ -410,7 +412,7 @@ class BaseSMPLDataset(Dataset):
         # Used for the split (all modes), eval and test. Training windows get their own label (window_stratum).
         strata_labels_path = walking_strata_label_path(self.cfg)
         self.strata_labels_path = str(strata_labels_path)
-        with open(strata_labels_path, "r") as f:
+        with open(strata_labels_path) as f:
             self.key_to_stratum = json.load(f)
         if str(strata_labels_path) not in _CHECKED_LABEL_FILES:  # the file must match the rule (once per process)
             check_label_file(
@@ -525,10 +527,12 @@ class BaseSMPLDataset(Dataset):
         print("\n" + "=" * 80)
         print(f"{self.mode.upper()} SET ({dataset_type})")
         print(
-            f" Patients: {len(pids):<3} | Unique Seqs: {total_unique_seqs:<5} | Samples/Epoch: {total_chunks:<5} | Metadata: {strata_file_name}"
+            f" Patients: {len(pids):<3} | Unique Seqs: {total_unique_seqs:<5} | Samples/Epoch: {total_chunks:<5} | "
+            f"Metadata: {strata_file_name}"
         )
         print(
-            f" Representation: {self.root_representation.upper()} | Normalized Pose: {self.normalize_pose} | Normalized Trans: {self.normalize_trans}"
+            f" Representation: {self.root_representation.upper()} | Normalized Pose: {self.normalize_pose} | "
+            f"Normalized Trans: {self.normalize_trans}"
         )
         print("=" * 80)
 
@@ -544,7 +548,8 @@ class BaseSMPLDataset(Dataset):
                 smp_pct = (smp_c / max(total_chunks, 1)) * 100
                 mult = (smp_c / raw_c) if raw_c > 0 else 0.0
                 print(
-                    f"  Class {sev:<4} | {raw_c:>5} seqs ({raw_pct:>5.1f}%)   | {smp_c:>6} samples ({smp_pct:>5.1f}%)    |  {mult:>4.1f}x"
+                    f"  Class {sev:<4} | {raw_c:>5} seqs ({raw_pct:>5.1f}%)   | "
+                    f"{smp_c:>6} samples ({smp_pct:>5.1f}%)    |  {mult:>4.1f}x"
                 )
         else:
             print(f" {'Severity':<10} | {'Unique Sequences':<24}")
@@ -562,7 +567,8 @@ class BaseSMPLDataset(Dataset):
         print(" WALKING STRATA:")
         if has_oversampling:
             print(
-                f" {'Walking Stratum':<22} | {'Recordings (first 200f)':<20} | {'Training windows/Epoch':<24} | {'Ratio'}"
+                f" {'Walking Stratum':<22} | {'Recordings (first 200f)':<20} | {'Training windows/Epoch':<24} | "
+                f"{'Ratio'}"
             )
             print(" " + "-" * 78)
             for s_name in all_strata:
@@ -572,7 +578,8 @@ class BaseSMPLDataset(Dataset):
                 smp_pct = (smp_c / max(total_chunks, 1)) * 100
                 mult = (smp_c / raw_c) if raw_c > 0 else 0.0
                 print(
-                    f"  * {s_name:<20}: {raw_c:>4} seqs ({raw_pct:>5.1f}%)   | {smp_c:>5} samples ({smp_pct:>5.1f}%)     |  {mult:>4.1f}x"
+                    f"  * {s_name:<20}: {raw_c:>4} seqs ({raw_pct:>5.1f}%)   | "
+                    f"{smp_c:>5} samples ({smp_pct:>5.1f}%)     |  {mult:>4.1f}x"
                 )
         else:
             print(f" {'Walking Stratum':<22} | {'Unique Sequences':<24}")
@@ -879,7 +886,8 @@ class OverfitWrapper(Dataset):
 
             print(f"\n[OVERFIT MODE] Train locked to sequence: '{self.locked_key}' ({raw_seq_len} raw frames)")
             print(
-                f"  -> Extracted {len(self.valid_indices)} chained window(s) (Coverage: [000 -> {max_trained_frames:03d}]):"
+                f"  -> Extracted {len(self.valid_indices)} chained window(s) (Coverage: [000 -> "
+                f"{max_trained_frames:03d}]):"
             )
             for v_idx in self.valid_indices:
                 w_start = dataset.window_indices[v_idx][1]

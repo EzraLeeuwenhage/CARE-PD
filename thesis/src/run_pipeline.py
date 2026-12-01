@@ -1,42 +1,42 @@
-import os
 import argparse
 import json
 import math
+import os
 import random
 import time
 import warnings
 
 warnings.simplefilter(action="ignore", category=FutureWarning)
 
-import numpy as np
 from pathlib import Path
 
+import numpy as np
 import torch
 
 torch.set_float32_matmul_precision("high")
 
-from thesis.src.dataloader import get_dataloader, MotionNormalizer
+from thesis.src.dataloader import MotionNormalizer, get_dataloader
 
 if hasattr(torch.serialization, "add_safe_globals"):
     torch.serialization.add_safe_globals([MotionNormalizer])
 
-import wandb
 import pytorch_lightning as pl
-from pytorch_lightning.loggers import WandbLogger
+import wandb
 from pytorch_lightning.callbacks import ModelCheckpoint
+from pytorch_lightning.loggers import WandbLogger
 
 from thesis.src.callbacks import EpochAndValPrintCallback, WandBEvaluationCallback
+from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_joint import JointBaselineModel
-from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.sample import generate_trajectories
-from thesis.src.utils.selection_metrics import SelectionMetricTracker
 from thesis.src.utils.pipeline_utils import (
-    load_config,
-    format_and_convert,
     evaluate_and_plot_distributions,
+    format_and_convert,
+    load_config,
     without_per_class_label_metrics,
 )
+from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"
 
@@ -262,10 +262,8 @@ def main(cfg):
     wandb_group = cfg["training"].get("wandb_group", model_name)
 
     is_joint_model = cfg["model"].get("is_joint_model", False)
-    min_z_travel = cfg["windowing"].get("min_z_travel", 0.5)
     overfit_severity_class = cfg["training"].get("overfit_severity_class", -1)
     epochs = cfg["training"]["epochs"]
-    num_workers = cfg["training"].get("num_workers", 4)
     gradient_clip_val = cfg["training"].get("gradient_clip_val", 1.0)
 
     out_dir_path = Path(cfg["paths"]["output_dir"])

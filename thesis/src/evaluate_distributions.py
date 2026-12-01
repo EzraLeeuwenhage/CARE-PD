@@ -1,12 +1,9 @@
-import pickle
-import argparse
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from pathlib import Path
 from scipy.stats import energy_distance, ks_2samp, wasserstein_distance
-import seaborn as sns
-from matplotlib.colors import ListedColormap, BoundaryNorm
 
 
 class DistributionComparator:

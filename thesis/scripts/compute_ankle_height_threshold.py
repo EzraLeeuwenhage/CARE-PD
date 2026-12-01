@@ -5,14 +5,14 @@ directly from the active AR-SpatioTemporal dataloader pipeline.
 """
 
 import argparse
-from pathlib import Path
+
 import numpy as np
 import torch
 from smplx.body_models import SMPL
 
-from thesis.src.dataloader import get_dataloader, MotionNormalizer
-from thesis.src.utils.pipeline_utils import load_config
+from thesis.src.dataloader import MotionNormalizer, get_dataloader
 from thesis.src.utils.geometry_utils import batched_forward_to_h36m
+from thesis.src.utils.pipeline_utils import load_config
 
 if hasattr(torch.serialization, "add_safe_globals"):
     torch.serialization.add_safe_globals([MotionNormalizer])
@@ -51,9 +51,9 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
         # 3. Unpack unpadded sequences for Human3.6M regression
         pose_list, trans_list = [], []
         for b_idx in range(batch_size):
-            l = seq_lens[b_idx].item()
-            pose_list.append(batch_gt_pose[b_idx : b_idx + 1, :l].to(device))
-            trans_list.append(batch_gt_trans[b_idx : b_idx + 1, :l].to(device))
+            length = seq_lens[b_idx].item()
+            pose_list.append(batch_gt_pose[b_idx : b_idx + 1, :length].to(device))
+            trans_list.append(batch_gt_trans[b_idx : b_idx + 1, :length].to(device))
 
         # 4. Project SMPL to H36M 3D joint space
         h36m_sequences = batched_forward_to_h36m(pose_list, trans_list, smpl_model, h36m_regressor, device)
@@ -159,7 +159,8 @@ def main():
     print("=" * 60)
     print(f"Total Sequences Evaluated:        {total_sequences}")
     print(
-        f"Sequences with Planted Ankle:    {total_stationary_seqs} ({total_stationary_seqs / total_sequences * 100:.1f}%)"
+        f"Sequences with Planted Ankle:    {total_stationary_seqs} "
+        f"({total_stationary_seqs / total_sequences * 100:.1f}%)"
     )
     print(f"Total Planted Ankle Observations:{len(all_heights)}")
     print("-" * 60)

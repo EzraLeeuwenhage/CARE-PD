@@ -32,7 +32,7 @@ from thesis.experiments.common import (
     repo_path,
     results_dir,
 )
-from thesis.src.utils.selection_metrics import FEATURES, STATIONARY_IDX
+from thesis.src.utils.selection_metrics import STATIONARY_IDX
 
 PRIORS = {
     "standard": "thesis/results/prior_baseline/prior_baseline/prior_only_standard",
@@ -98,7 +98,6 @@ def main():
     sevs, patients, gt, disp, gen = load(cfg, mt)
     out = results_dir("reference_levels")
     rng = np.random.default_rng(0)
-    all_cols = list(range(len(FEATURES)))
 
     # ---- walking: same procedure as gt_noise_floor (per class, all 9 features, macro over classes 0-2)
     class SimpleComparator:

@@ -23,8 +23,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, load
 from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
+from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, load
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 INK2, MUTED, GRID, SURFACE = "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
@@ -229,8 +229,8 @@ def main():
     print("\nCandidates (looks like a class >= 2 away):\n", per_patient)
     print("\nStrata of the candidates:\n", pd.crosstab(cand.sev, cand.stratum))
     with pd.option_context("display.width", 200, "display.max_columns", 20):
-        for (s, l), g in cand.groupby(["sev", "looks_like"]):
-            print(f"\nClass {s} looking like class {l}, most extreme first:")
+        for (s, like), g in cand.groupby(["sev", "looks_like"]):
+            print(f"\nClass {s} looking like class {like}, most extreme first:")
             g = g.reindex(g.sev_index.sub(centers[s]).abs().sort_values(ascending=False).index)
             print(g[cols].head(8).round(3).to_string(index=False))
     print(f"\nSaved: {out}")

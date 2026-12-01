@@ -84,6 +84,7 @@ def smpl_joints(pose, trans):
     """(T, 24, 3) world joints of one SMPL sequence (neutral shape)."""
     import torch
     from smplx.body_models import SMPL
+
     from thesis.src.utils.selection_metrics import SMPL_MODEL_PATH
 
     p = torch.as_tensor(pose, dtype=torch.float32).reshape(len(pose), 72)

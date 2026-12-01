@@ -1,18 +1,17 @@
-import numpy as np
-import matplotlib
-from matplotlib.animation import FuncAnimation
-from matplotlib import pyplot as plt
-import os
 import argparse
-import pickle
 import json
+import os
+import pickle
 from pathlib import Path
+
+import numpy as np
+
 from thesis.src.care_pd.visualize_skel_walk_func import (
-    visualize_sequence,
-    h36m_joint_paths,
-    SMPL_joint_paths,
-    NTU_joint_paths,
     AMASS_joint_paths,
+    NTU_joint_paths,
+    SMPL_joint_paths,
+    h36m_joint_paths,
+    visualize_sequence,
 )
 
 
@@ -78,13 +77,13 @@ def main():
 
     hs_data = None
     if args.heelstrikes:
-        with open(args.heelstrikes, "r") as f:
+        with open(args.heelstrikes) as f:
             hs_data = json.load(f)
         print("Loaded heel strike tracking data.")
 
     labels_data = None
     if args.labels:
-        with open(args.labels, "r") as f:
+        with open(args.labels) as f:
             labels_data = json.load(f)["key_to_severity"]
         print("Loaded severity labels data.")
 

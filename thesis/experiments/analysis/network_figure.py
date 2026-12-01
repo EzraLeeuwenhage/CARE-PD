@@ -13,7 +13,7 @@ Usage:  python -m thesis.experiments.analysis.network_figure
 """
 
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Rectangle, Circle
+from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
 
 from thesis.experiments.common import results_dir
 

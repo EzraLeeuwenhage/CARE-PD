@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-from collections import Counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -543,10 +542,12 @@ def main():
 
     print(f"\nOVERALL PRIOR DIVERGENCE COMPARISON ({max_len}f Horizon):")
     print(
-        f"  * Median Prior Translation MSE : {overall_old_mse:.4f} m²  -->  {overall_new_mse:.4f} m² ({overall_mse_change:+.1f}%)"
+        f"  * Median Prior Translation MSE : {overall_old_mse:.4f} m²  -->  {overall_new_mse:.4f} m² "
+        f"({overall_mse_change:+.1f}%)"
     )
     print(
-        f"  * Median Endpoint Error         : {overall_old_end:.2f} m   -->  {overall_new_end:.2f} m  ({overall_end_change:+.2f} m)"
+        f"  * Median Endpoint Error         : {overall_old_end:.2f} m   -->  {overall_new_end:.2f} m  "
+        f"({overall_end_change:+.2f} m)"
     )
 
     print(f"\nUpdated strata labels saved to: {out_json.resolve()}")
