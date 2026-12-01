@@ -45,29 +45,11 @@ CLINICAL_METRICS_SPECS = [
         "clinical_note": "Lower = More Severe"
     },
     {
-        "name": "Ankle SI",
-        "title": "Ankle Symmetry Index (SI)",
-        "gt_key": "GT_Ankle_SI",
-        "gen_key": "Gen_Ankle_SI",
-        "filename": "smpl_asymmetry_ankle_si_comparison.png",
-        "ylabel": "Robinson Symmetry Index (%)",
-        "clinical_note": "Higher = More Asymmetric"
-    },
-    {
         "name": "Wrist Smoothness AUC",
         "title": "Max(L, R) Wrist Jitter Energy",
         "gt_key": "GT_Wrist_Smoothness_AUC",
         "gen_key": "Gen_Wrist_Smoothness_AUC",
         "filename": "smpl_smoothness_wrist_auc_comparison.png",
-        "ylabel": "Relative Jitter Energy (%)",
-        "clinical_note": "Higher = More Severe"
-    },
-    {
-        "name": "Hand Smoothness AUC",
-        "title": "Max(L, R) Hand Jitter Energy",
-        "gt_key": "GT_Hand_Smoothness_AUC",
-        "gen_key": "Gen_Hand_Smoothness_AUC",
-        "filename": "smpl_smoothness_hand_auc_comparison.png",
         "ylabel": "Relative Jitter Energy (%)",
         "clinical_note": "Higher = More Severe"
     }
@@ -322,9 +304,9 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
         return np.linalg.norm(rotvecs * fps, axis=-1)
 
     gt_spectra = {"ankle": {c: [] for c in classes}, "spine": {c: [] for c in classes},
-                  "wrist": {c: [] for c in classes}, "hand": {c: [] for c in classes}}
+                  "wrist": {c: [] for c in classes}}
     gen_spectra = {"ankle": {c: [] for c in classes}, "spine": {c: [] for c in classes},
-                   "wrist": {c: [] for c in classes}, "hand": {c: [] for c in classes}}
+                   "wrist": {c: [] for c in classes}}
 
     for k in common_keys:
         sev = labels_dict.get(k, -1)
@@ -341,7 +323,7 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
 
             a_phys = {}
             psd_norm = {}
-            for j in [6, 7, 8, 9, 20, 21, 22, 23]:
+            for j in [6, 7, 8, 9, 20, 21]:
                 sig = a_t[:, j] - np.mean(a_t[:, j])
                 A_raw = np.abs(np.fft.rfft(sig, n=nfft))
                 a_phys[j] = (2.0 / T) * A_raw * RAD2DEG
@@ -361,10 +343,6 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
             jit_r = np.sum(psd_norm[21][valid_f])
             target_dict["wrist"][sev].append(psd_norm[20] if jit_l >= jit_r else psd_norm[21])
 
-            # Worse hand (Joints 22 & 23)
-            jit_lh = np.sum(psd_norm[22][valid_f])
-            jit_rh = np.sum(psd_norm[23][valid_f])
-            target_dict["hand"][sev].append(psd_norm[22] if jit_lh >= jit_rh else psd_norm[23])
 
     def _render_spectrum_comparison(gt_curves, gen_curves, title, ylabel, save_filename):
         plt.figure(figsize=(10.5, 5.5))
@@ -402,11 +380,6 @@ def plot_clinical_spectra(gt_npz_path, gen_npz_path, labels_path, output_dir, fp
         gt_spectra["wrist"], gen_spectra["wrist"],
         "Smoothness Degradation: Worse Wrist (GT vs. Gen)\n[Relative Energy Distribution]",
         "Fractional Power / Bin", "smpl_spectrum_worse_wrist_smoothness_comparison.png"
-    )
-    _render_spectrum_comparison(
-        gt_spectra["hand"], gen_spectra["hand"],
-        "Smoothness Degradation: Worse Hand (GT vs. Gen)\n[Relative Energy Distribution]",
-        "Fractional Power / Bin", "smpl_spectrum_worse_hand_smoothness_comparison.png"
     )
 
 

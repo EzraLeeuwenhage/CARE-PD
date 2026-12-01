@@ -24,6 +24,7 @@ from thesis.src.utils.pipeline_utils import (
 )
 from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
+from thesis.src.dataloader import walking_strata_label_path
 
 
 # Canonical anchor presets for cross-run deterministic evaluation comparisons
@@ -35,7 +36,6 @@ FIXED_ANCHOR_PRESETS = {
     "Strictly_Stationary": {"key": "019__019-14-005795_wid01_5", "seed": 110},
     "Sustained_Shuffling": {"key": "057__057-15-000940_wid00_1", "seed": 338},
     "Gait_Initiation":     {"key": "008__008-13-006310_wid00_0", "seed": 207},
-    "Gait_Termination":    {"key": "008__008-14-003944_wid00_0", "seed": 360},
     "Mixed_Oscillation":   {"key": "008__008-14-005931_wid00_3", "seed": 564},
 }
 
@@ -81,10 +81,12 @@ class EpochAndValPrintCallback(Callback):
 
 class WandBEvaluationCallback(Callback):
     """Evaluates generated distributions and renders visualizations/ example sequence GIFs."""
-    def __init__(self, cfg, eval_interval=50):
+    def __init__(self, cfg, eval_interval=50, eval_epochs=None):
         super().__init__()
         self.cfg = cfg
         self.eval_interval = eval_interval
+        self.eval_epochs = set(eval_epochs) if eval_epochs is not None else None  # explicit epochs win over interval
+        self.paper_figures = cfg['training'].get('paper_figures', False)
         self.is_joint_model = cfg['model'].get('is_joint_model', False)
         self.gen_mode = cfg['model'].get('generation_mode', 'ar_rollout')
         self.max_sequence_len = self.cfg['windowing']['max_sequence_len']
@@ -113,16 +115,9 @@ class WandBEvaluationCallback(Callback):
         self.selection_tracker = SelectionMetricTracker(min_travel=self.min_z)
 
         # Load walking strata mapping for full-sequence evaluation (always 200f)
-        configured_path = Path(self.cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
-        strata_full_path = configured_path.parent / f"walking_strata_labels_{self.max_sequence_len}.json"
-        strata_path = strata_full_path if strata_full_path.exists() else configured_path
-
-        self.strata_map = {}
-        if strata_path.exists():
-            with open(strata_path, 'r') as f:
-                self.strata_map = json.load(f)
-        else:
-            print(f"  [W&B Callback Warning] Walking strata mapping not found at: {strata_path}")
+        # Strata of the evaluated windows (same file as the dataloader; fails loudly when missing)
+        with open(walking_strata_label_path(self.cfg), 'r') as f:
+            self.strata_map = json.load(f)
 
     def _normalize_key(self, key_str):
         """Normalizes clip key strings for consistent metadata matching."""
@@ -274,7 +269,6 @@ class WandBEvaluationCallback(Callback):
                 "Strictly_Stationary", 
                 "Sustained_Shuffling", 
                 "Gait_Initiation", 
-                "Gait_Termination", 
                 "Mixed_Oscillation"
             ]
 
@@ -357,7 +351,8 @@ class WandBEvaluationCallback(Callback):
         epoch = trainer.current_epoch + 1
         is_baseline = (trainer.global_step == 0)
         
-        if not is_baseline and epoch % self.eval_interval != 0:
+        scheduled = epoch in self.eval_epochs if self.eval_epochs is not None else epoch % self.eval_interval == 0
+        if not is_baseline and not scheduled:
             return
         
         val_start_time = time.time()
@@ -568,7 +563,8 @@ class WandBEvaluationCallback(Callback):
             vis_dir=self.vis_dir,
             smpl_model=self.smpl_model,
             h36m_regressor=self.h36m_regressor,
-            display_epoch=display_epoch
+            display_epoch=display_epoch,
+            paper=self.paper_figures
         )
 
         print(f"  [Time] Anchor Video & 1D Kinematic Rendering: {time.time() - gif_start:.2f}s")

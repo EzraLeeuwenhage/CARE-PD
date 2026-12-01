@@ -3,7 +3,7 @@ import numpy as np
 from tqdm.auto import tqdm
 from pathlib import Path
 
-from thesis.src.utils.pipeline_utils import unpack_inference_outputs
+from thesis.src.utils.pipeline_utils import compute_label_diagnostics, unpack_inference_outputs
 
 
 def save_generated_to_npz(full_seq_pose, full_seq_trans, output_dir, filename="generated_PD_walk.npz"):
@@ -109,3 +109,24 @@ def generate_trajectories(model, dataloader, num_steps, device, max_batches=-1, 
         "gen_label_probs": all_gen_label_probs,
         "keys": all_keys
     }
+
+@torch.no_grad()
+def classify_with_oracle_motion(model, dataloader, num_steps, device, prefix="oracle_labels", desc="Classifying"):
+    """Joint model as a severity classifier over a (one-shot) dataloader: labels are generated while the motion
+    follows the training interpolant to the GT motion (JointBaselineModel._run_oracle_label_inference).
+
+    Measures what the label head learned about p(label | motion), separate from the quality of generated motion.
+    Returns (label diagnostics with `prefix`, {"y_true", "y_pred", "y_prob", "keys"}).
+    """
+    model.eval()
+    y_true, y_pred, y_prob, keys = [], [], [], []
+    for batch in tqdm(dataloader, desc=desc, leave=False):
+        batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
+        labels, probs = model._run_oracle_label_inference(batch, num_steps)
+        y_true.append(batch['severity'].cpu())
+        y_pred.append(labels.cpu())
+        y_prob.append(probs.cpu())
+        keys += list(batch.get('key', [None] * len(labels)))
+    out = {"y_true": torch.cat(y_true).numpy(), "y_pred": torch.cat(y_pred).numpy(),
+           "y_prob": torch.cat(y_prob).numpy(), "keys": keys}
+    return compute_label_diagnostics(out["y_true"], out["y_pred"], out["y_prob"], prefix=prefix), out

@@ -69,7 +69,19 @@ def parse_arguments(inside_blender=False):
     parser.add_argument("--render_engine", type=str, default="CYCLES", choices=["CYCLES", "BLENDER_EEVEE"], 
                         help="Blender render engine to use")
     
+    # Trail mode: all frames of --vertices_npy as copies in one scene, one still (side view, orthographic camera)
+    parser.add_argument("--vertices_npy", type=str, default=None,
+                        help="Precomputed (T, 6890, 3) vertices (SMPL coordinates, y up); skips the pkl and SMPL")
+    parser.add_argument("--trail", action="store_true", help="Render all frames together in one still")
+    parser.add_argument("--color", type=str, default="#d9991f", help="Trail colour (hex); earlier frames lighter")
+    parser.add_argument("--ortho_scale", type=float, default=7.0, help="Trail: metres covered horizontally")
+    parser.add_argument("--center_x", type=float, default=3.1, help="Trail: horizontal centre of the view (m)")
+    parser.add_argument("--aspect", type=float, default=3.4, help="Trail: image width / height")
+    parser.add_argument("--samples", type=int, default=64, help="Cycles samples")
+    parser.add_argument("--gpu", action="store_true", help="Cycles on the GPU (CUDA/OptiX), e.g. on Colab")
+
     # Internal Bridge (Blender phase)
+    parser.add_argument("--blender", type=str, default="blender", help="Blender executable")
     parser.add_argument("--temp_vertices_path", type=str, default="temp_blender_vertices.npy", 
                         help="Internal bridge path for computed 3D vertices")
 
@@ -134,18 +146,21 @@ def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None)
 def trigger_blender_subprocess(args):
     import joblib
 
-    print(f"\n--- [Pipeline] Loading SMPL dataset: {args.pkl_path} ---")
-    pkl_file = Path(args.pkl_path).resolve()
-    pkl_data = joblib.load(pkl_file)
-    seq_data, resolved_key = find_sequence_in_pkl(pkl_data, args.sequence_key)
+    if args.vertices_npy is not None:
+        vertices_array, resolved_key, mode = np.load(args.vertices_npy), args.sequence_key, "Precomputed"
+    else:
+        print(f"\n--- [Pipeline] Loading SMPL dataset: {args.pkl_path} ---")
+        pkl_file = Path(args.pkl_path).resolve()
+        pkl_data = joblib.load(pkl_file)
+        seq_data, resolved_key = find_sequence_in_pkl(pkl_data, args.sequence_key)
 
-    # Compute 3D mesh vertices
-    vertices_array, total_frames, mode = compute_mesh_vertices(
-        seq_data, args.smpl_model_path, args.faces_path, args.frame_idx
-    )
+        # Compute 3D mesh vertices
+        vertices_array, total_frames, mode = compute_mesh_vertices(
+            seq_data, args.smpl_model_path, args.faces_path, args.frame_idx
+        )
     print(f"  -> Extracted {mode}: '{resolved_key}' (Vertices Shape: {vertices_array.shape})")
 
-    temp_vert_path = Path("temp_blender_vertices.npy").resolve()
+    temp_vert_path = Path(f"temp_blender_vertices_{Path(args.output_path or resolved_key).stem}.npy").resolve()
     np.save(temp_vert_path, vertices_array)
 
     # Resolve and ensure output folder exists
@@ -158,14 +173,20 @@ def trigger_blender_subprocess(args):
     out_file.parent.mkdir(parents=True, exist_ok=True)
     
     cmd = [
-        "blender", "--background", "--python", Path(__file__).resolve().as_posix(), "--",
+        args.blender, "--background", "--python", Path(__file__).resolve().as_posix(), "--",
         "--temp_vertices_path", temp_vert_path.as_posix(),
         "--faces_path", Path(args.faces_path).resolve().as_posix(),
         "--output_path", out_file.as_posix(),
         "--sequence_key", resolved_key,
         "--render_engine", args.render_engine,
-        "--resolution", str(args.resolution)
+        "--resolution", str(args.resolution),
+        "--color", args.color, "--ortho_scale", str(args.ortho_scale), "--center_x", str(args.center_x),
+        "--aspect", str(args.aspect), "--samples", str(args.samples)
     ]
+    if args.trail:
+        cmd.append("--trail")
+    if args.gpu:
+        cmd.append("--gpu")
     if args.frame_idx is not None:
         cmd.extend(["--frame_idx", str(args.frame_idx)])
 
@@ -237,6 +258,65 @@ def build_smpl_mesh(vertices, faces, name="SMPL_Character"):
         poly.use_smooth = True
     return obj
 
+def hex_to_linear(hex_color):
+    rgb = [int(hex_color.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    return [c ** 2.2 for c in rgb]
+
+
+def render_trail(args, vertices_array, faces):
+    """All frames as copies in one scene: walking direction = SMPL x, height = SMPL y (floor at 0), sideways = SMPL z.
+    Orthographic camera from the side, slightly from above, with a fixed scale so that rows rendered with the same
+    ortho_scale / center_x share one distance scale."""
+    scene = bpy.context.scene
+    scene.render.resolution_y = int(round(args.resolution / args.aspect))
+    if args.render_engine == "CYCLES":
+        scene.cycles.samples = args.samples
+        if args.gpu:
+            prefs = bpy.context.preferences.addons["cycles"].preferences
+            for device_type in ("OPTIX", "CUDA"):
+                try:
+                    prefs.compute_device_type = device_type
+                    break
+                except TypeError:
+                    continue
+            prefs.get_devices()
+            for d in prefs.devices:
+                d.use = True
+            scene.cycles.device = "GPU"
+    scene.world = bpy.data.worlds.new("White") if scene.world is None else scene.world
+    scene.world.color = (1.0, 1.0, 1.0)
+
+    # White page: transparent background, floor only catches the shadows (Cycles)
+    scene.render.film_transparent = True
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name.startswith("Plane"):
+            obj.is_shadow_catcher = True
+
+    camera = scene.camera
+    camera.data.type = "ORTHO"
+    camera.data.ortho_scale = args.ortho_scale
+    camera.location = (args.center_x, -12.0, 3.0)
+    camera.rotation_euler = (math.radians(80), 0.0, 0.0)
+
+    floor_z = -float(np.min(vertices_array[:, :, 1]))
+    base = np.array(hex_to_linear(args.color))
+    n = len(vertices_array)
+    for i, verts in enumerate(vertices_array):
+        obj = build_smpl_mesh(verts, faces, name=f"SMPL_{i:02d}")
+        mat = bpy.data.materials.new(name=f"Trail_{i:02d}")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes["Principled BSDF"]
+        w = 0.5 * (1 - i / max(n - 1, 1))                          # earlier copies mixed towards white
+        bsdf.inputs["Base Color"].default_value = (*(base * (1 - w) + w), 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.5
+        obj.data.materials.append(mat)
+        obj.rotation_euler = (math.radians(90), 0, 0)
+        obj.location.z = floor_z
+    scene.render.filepath = Path(args.output_path).as_posix()
+    bpy.ops.render.render(write_still=True)
+    print(f"[Blender] Rendered trail of {n} frames -> {scene.render.filepath}")
+
+
 def main_blender(args):
     print(f"\n[Blender] Processing scene for: {args.sequence_key}")
 
@@ -245,6 +325,8 @@ def main_blender(args):
     num_frames = vertices_array.shape[0]
 
     setup_blender_scene(args.resolution, args.render_engine)
+    if args.trail:
+        return render_trail(args, vertices_array, faces)
     camera = bpy.context.scene.camera
 
     # Calculate the center of the entire walking trajectory across all T frames

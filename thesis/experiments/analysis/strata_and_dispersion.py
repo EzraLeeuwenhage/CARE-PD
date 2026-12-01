@@ -26,8 +26,7 @@ from thesis.experiments.common import (DEFAULT_CONFIG, get_device, load_protocol
                                        match_test_metadata, results_dir, saved_run_dirs)
 from thesis.src.utils.selection_metrics import FEATURES, SelectionMetricTracker
 
-STRATA = ["Steady_Mobile", "Gait_Initiation", "Gait_Termination", "Mixed_Oscillation", "Sustained_Shuffling",
-          "Strictly_Stationary"]
+from thesis.src.walking_strata import STRATA
 SMALL_N = 10  # strata below this many test sequences are flagged in the figure
 INK2, MUTED, GRID, BLUE, LIGHT, SURFACE = "#52514e", "#898781", "#e1e0d9", "#2a78d6", "#c3c2b7", "#fcfcfb"
 

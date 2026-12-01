@@ -1,9 +1,8 @@
 """
 0a, items 4-7 + 9: shortened, single-seed ablation runs of the CONDITIONAL, ONE-SHOT, spatiotemporal model.
 
-Every run starts from the base YAML, then FIXED_PROTOCOL (common.py) pins everything that defines the protocol
-(so a dev edit of the YAML, e.g. a sanity-check name or a joint-model switch, cannot leak into the runs),
-then the run's own overrides are applied. Each run writes <output_dir>/test_metrics.json via the normal
+Every run starts from thesis/experiments/protocol.yaml (the complete reference configuration, independent of the
+dev configs), then the run's own overrides are applied. Each run writes <output_dir>/test_metrics.json via the normal
 pipeline; runs whose test_metrics.json already exists are skipped, so `--all` can simply be re-launched
 after a Colab disconnect. With `--all`, every run is a separate process (clean GPU memory, own W&B run).
 
@@ -26,13 +25,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from thesis.experiments.common import DEFAULT_CONFIG, FIXED_PROTOCOL, apply_overrides, repo_path
+from thesis.experiments.common import DEFAULT_CONFIG, apply_overrides, repo_path
 from thesis.src.utils.pipeline_utils import load_config
 
 RUN_PREFIX = "Ablation-Cond-OneShot"
 WANDB_GROUP = "ablations-cond-oneshot"
 
-# Core runs (`--all`): dotted overrides on top of FIXED_PROTOCOL
+# Core runs (`--all`): dotted overrides on top of protocol.yaml
 ABLATIONS = {
     "ref_s0": {},
     "ref_s1": {"training.seed": 1},
@@ -66,22 +65,26 @@ SMOKE_OVERRIDES = {
 }
 
 
-def build_cfg(base_cfg, name, smoke=False):
+def build_cfg(base_cfg, name, smoke=False, runs=None, protocol=None, run_prefix=RUN_PREFIX, wandb_group=WANDB_GROUP):
+    """protocol.yaml (base_cfg) -> optional extra protocol (e.g. the main runs) -> the run's overrides -> smoke."""
+    runs = ALL_RUNS if runs is None else runs
     cfg = copy.deepcopy(base_cfg)
-    apply_overrides(cfg, FIXED_PROTOCOL)
-    apply_overrides(cfg, ALL_RUNS[name])
+    apply_overrides(cfg, protocol or {})
+    apply_overrides(cfg, runs[name])
     if smoke:
         apply_overrides(cfg, SMOKE_OVERRIDES)
-    run_name = f"{RUN_PREFIX}-{name}" + ("-smoke" if smoke else "")
+    run_name = f"{run_prefix}-{name}" + ("-smoke" if smoke else "")
     cfg['model']['name'] = run_name
     # CARE-PD/thesis/data/processed/<run_name>/ (checkpoints/, test_metrics.json, saved test generations)
     cfg['paths']['output_dir'] = str(repo_path(base_cfg['paths']['output_dir']).parent / run_name)
-    cfg['training']['wandb_group'] = WANDB_GROUP + ("-smoke" if smoke else "")
+    cfg['training']['wandb_group'] = wandb_group + ("-smoke" if smoke else "")
     return cfg
 
 
 def metrics_path(cfg):
-    return Path(cfg['paths']['output_dir']) / "test_metrics.json"
+    """The file a finished run leaves behind (val_metrics.json for validation-only tuning runs)."""
+    name = "val_metrics.json" if cfg['training'].get('skip_test') else "test_metrics.json"
+    return Path(cfg['paths']['output_dir']) / name
 
 
 def main():

@@ -354,8 +354,44 @@ def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
     unwrapped_rad = np.unwrap(np.radians(euler_deg[:, axis_idx]))
     return np.degrees(unwrapped_rad)
 
-def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, sev_label, out_path):
+from thesis.src.walking_strata import REPORT_NAMES as STRATA_DISPLAY  # report names
+
+
+def plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, out_path, seams=(), fps=30):
+    """Thesis version of plot_anchor_kinematics_1d: A4 text width, no titles inside the figure (the caption names the
+    anchor), time in seconds, observed frames shaded, AR window boundaries dotted."""
+    J = {"R_Hip": 2, "L_Hip": 1, "R_Knee": 5, "L_Knee": 4}
+    signals = [(gt_trans[:, 2] - gt_trans[0, 2], gen_trans[:, 2] - gen_trans[0, 2], "forward\ndistance (m)")]
+    for name, label in (("R_Hip", "right hip\nflexion (deg)"), ("L_Hip", "left hip\nflexion (deg)"),
+                        ("R_Knee", "right knee\nflexion (deg)"), ("L_Knee", "left knee\nflexion (deg)")):
+        signals.append((extract_joint_euler_1d(gt_pose, J[name], 0), extract_joint_euler_1d(gen_pose, J[name], 0), label))
+    t = np.arange(gt_pose.shape[0]) / fps
+    fig, axes = plt.subplots(len(signals), 1, figsize=(6.3, 6.6), sharex=True)
+    for ax, (gt_sig, gen_sig, ylabel) in zip(axes, signals):
+        ax.axvspan(0, prefix_len / fps, color="#d9d8d2", alpha=0.6, lw=0, label="observed frames")
+        for s in seams:
+            ax.axvline(s / fps, color="#898781", lw=0.7, ls=":")
+        ax.plot(t, gt_sig, color="#1f1e1c", lw=1.4, label="real")
+        ax.plot(t, gen_sig, color="#c8553d", lw=1.4, label="generated")
+        ax.set_ylabel(ylabel, fontsize=8.5)
+        ax.tick_params(labelsize=8)
+        ax.grid(axis="y", color="#e1e0d9", lw=0.6)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[-1].set_xlabel("time (s)", fontsize=9)
+    axes[-1].set_xlim(0, t[-1])
+    axes[0].legend(loc="upper left", fontsize=7.5, frameon=False, ncol=3)
+    fig.tight_layout(h_pad=0.4)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300, facecolor="white")
+    plt.close(fig)
+    return out_path
+
+
+def plot_anchor_kinematics_1d(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, sev_label, out_path, paper=False,
+                              seams=()):
     """Generates a 5-panel stacked plot comparing GT and Generated 1D kinematics."""
+    if paper:
+        return plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, out_path, seams)
     JOINTS_MAP = {
         "R_Hip": 2,
         "L_Hip": 1,

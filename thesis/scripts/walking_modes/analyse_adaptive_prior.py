@@ -183,8 +183,10 @@ def classify_sequence_slice(
     normalize_trans: bool = True,
     prefix_len: int = 15,
     prior_noise_scale: float = 1.0,
+    skip_termination: bool = False,
 ) -> tuple[str, dict]:
-    """Classifies a trajectory slice into one of 6 strata using prefix-vs-target kinematics."""
+    """Classifies a trajectory slice into one of 6 strata using prefix-vs-target kinematics.
+    skip_termination: drop rule 4, so a slice that would be gait termination falls through to the later rules."""
     T = trans_slice.shape[0]
     v_inst, v_smooth = get_edge_padded_smoothed_velocity(trans_slice, window_size=min(SMOOTH_WINDOW, max(3, T // 3)), fps=FPS)
     prior_metrics = compute_prefix_prior_divergence(
@@ -229,6 +231,7 @@ def classify_sequence_slice(
         "slope": slope,
         "cv_v": cv_v,
         "tortuosity": tortuosity,
+        "mid_freeze_run": mid_freeze_run,
         **prior_metrics,
     }
 
@@ -253,7 +256,7 @@ def classify_sequence_slice(
     entry_ref_v = max(prefix_v, early_v)
     stops_at_end = (entry_ref_v >= 0.40 and tail_v < 0.35)
     strong_decel = (entry_ref_v >= 0.65 and (entry_ref_v - tail_v >= 0.50) and slope <= -0.12 and tail_v < 0.65 * entry_ref_v)
-    if stops_at_end or strong_decel:
+    if not skip_termination and (stops_at_end or strong_decel):
         return "Gait_Termination", stats
 
     # 5. Sustained Shuffling / Hypokinesia

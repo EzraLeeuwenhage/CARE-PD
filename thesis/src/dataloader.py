@@ -8,9 +8,22 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
 
+from thesis.src.walking_strata import STRATA, check_label_file, classify_training_window
+
 
 _RAW_DATA_CACHE: dict[str, dict[str, np.ndarray]] = {}
 _SPLIT_CACHE: dict[tuple, tuple[dict[str, list[str]], dict[str, dict]]] = {}
+_CHECKED_LABEL_FILES: set[str] = set()
+
+
+def walking_strata_label_path(cfg) -> Path:
+    """Label file of the evaluated windows (walking_strata_labels_<max_sequence_len>f.json next to the configured
+    path). Fails loudly instead of falling back to another file."""
+    configured = Path(cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
+    path = configured.parent / f"walking_strata_labels_{cfg['windowing']['max_sequence_len']}f.json"
+    if not path.exists():
+        raise FileNotFoundError(f"Walking strata labels not found: {path}. Create them: python -m thesis.src.walking_strata")
+    return path
 
 
 def extract_patient_id(key: str) -> str:
@@ -301,7 +314,7 @@ def compute_patient_stratified_splits(
         sev_str = ",".join(str(c) for c in stats[s_name]["severities_covered"])
         id_list = p_list + [f"{p}*" for p in shared_list]
         p_str = ", ".join(id_list[:6]) + ("..." if len(id_list) > 6 else "")
-        print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / 6 present  | {sev_str:<13} | {p_str}")
+        print(f"{s_name.upper():<6} | {p_cnt:<9} | {s_cnt:>5} ({pct:>5.1f}%)   | {strata_cnt:<2} / {len(STRATA)} present  | {sev_str:<13} | {p_str}")
     print("=" * 104)
     if n_shared:
         print(f"  * Patient leakage check passed: train is disjoint from eval/test. '*' marks test patients whose "
@@ -322,6 +335,7 @@ class BaseSMPLDataset(Dataset):
 
         self.max_sequence_len = self.cfg['windowing']['max_sequence_len']
         self.window_size = self.cfg['windowing']['total_window_size']
+        self.window_length = self.window_size   # frames of one training sample (FullSequenceSMPLDataset: max_len)
         self.prefix_length = self.cfg['windowing']['prefix_length']
         self.step_size = self.cfg['windowing']['step_size']
         self.min_z_travel = self.cfg['windowing'].get('min_z_travel', 0.5)
@@ -379,27 +393,19 @@ class BaseSMPLDataset(Dataset):
             metadata = json.load(f)
             self.key_to_severity = metadata.get("key_to_severity", metadata)
 
-        # Select 60f strata labels only for AR rollout training; use 200f for eval, test, and one-shot
-        gen_mode = self.cfg['model'].get('generation_mode', 'ar_rollout')
-        frame_len = self.window_size if (gen_mode == 'ar_rollout' and self.mode == 'train') else self.max_sequence_len
-
-        configured_path = Path(self.cfg['data'].get('walking_strata_labels_path', 'thesis/data/metadata/walking_strata_labels.json'))
-        specific_path = configured_path.parent / f"walking_strata_labels_{frame_len}f.json"
-        strata_labels_path = specific_path if specific_path.exists() else configured_path
-
+        # Walking strata of the evaluated window (first 200 frames) of every recording, from thesis.src.walking_strata.
+        # Used for the split (all modes), eval and test. Training windows get their own label (window_stratum).
+        strata_labels_path = walking_strata_label_path(self.cfg)
         self.strata_labels_path = str(strata_labels_path)
         with open(strata_labels_path, "r") as f:
             self.key_to_stratum = json.load(f)
-
-        # Patient split always uses the full-sequence strata labels, independent of mode,
-        # so train (60f labels in AR mode) and eval/test (200f labels) share one identical split
-        split_strata_path = configured_path.parent / f"walking_strata_labels_{self.max_sequence_len}f.json"
-        split_strata_path = split_strata_path if split_strata_path.exists() else configured_path
-        if split_strata_path == strata_labels_path:
-            split_key_to_stratum = self.key_to_stratum
-        else:
-            with open(split_strata_path, "r") as f:
-                split_key_to_stratum = json.load(f)
+        if str(strata_labels_path) not in _CHECKED_LABEL_FILES:   # the file must match the rule (once per process)
+            check_label_file(self.key_to_stratum, {normalize_clip_key(k): v for k, v in self.trans_data.items()},
+                             self.min_z_travel)
+            _CHECKED_LABEL_FILES.add(str(strata_labels_path))
+        split_strata_path = strata_labels_path
+        split_key_to_stratum = self.key_to_stratum
+        self._window_strata = {}
 
         valid_pool_keys, self.discarded_keys, self.discarded_no_travel = self._filter_valid_sequences(all_keys)
 
@@ -449,6 +455,17 @@ class BaseSMPLDataset(Dataset):
             valid_seq_keys.append(key)
         return valid_seq_keys, discarded_short, discarded_no_travel
 
+    def window_stratum(self, key: str, start_idx: int, length: int) -> str:
+        """Stratum of a training window on exactly its own frames; eval/test use the label of the evaluated window."""
+        if self.mode != 'train':
+            return self.key_to_stratum[normalize_clip_key(key)]
+        length = min(length, self.trans_data[key].shape[0] - start_idx)
+        item = (key, start_idx, length)
+        if item not in self._window_strata:
+            self._window_strata[item] = classify_training_window(
+                self.trans_data[key][start_idx:start_idx + length], self.min_z_travel)
+        return self._window_strata[item]
+
     def get_severity(self, idx: int) -> int:
         key = self.window_indices[idx][0]
         base_key = normalize_clip_key(key)
@@ -476,7 +493,7 @@ class BaseSMPLDataset(Dataset):
         if hasattr(self, 'window_indices') and self.window_indices:
             for item in self.window_indices:
                 base_k = normalize_clip_key(item[0])
-                st = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                st = self.window_stratum(item[0], item[1], self.window_length)
                 sev = self.key_to_severity.get(base_k, 0)
                 sample_strata_counts[st] += 1
                 sample_sev_counts[sev] += 1
@@ -511,15 +528,12 @@ class BaseSMPLDataset(Dataset):
 
         print("-" * 80)
 
-        # walking strata
-        all_strata = [
-            "Steady_Mobile", "Strictly_Stationary", "Sustained_Shuffling",
-            "Mixed_Oscillation", "Gait_Termination", "Gait_Initiation"
-        ]
+        # walking strata (raw: evaluated window of each recording; samples: each training window on its own frames)
+        all_strata = STRATA
 
         print(" WALKING STRATA:")
         if has_oversampling:
-            print(f" {'Walking Stratum':<22} | {'Raw Sequences':<20} | {'Training Samples/Epoch':<24} | {'Factor'}")
+            print(f" {'Walking Stratum':<22} | {'Recordings (first 200f)':<20} | {'Training windows/Epoch':<24} | {'Ratio'}")
             print(" " + "-" * 78)
             for s_name in all_strata:
                 raw_c = strata_seq_counts.get(s_name, 0)
@@ -576,7 +590,6 @@ class SMPLDataset(BaseSMPLDataset):
             STRATA_OVERSAMPLE_WEIGHTS_60F = {
                 "Strictly_Stationary": self.stationary_oversample_factor,
                 "Sustained_Shuffling": 4,
-                "Gait_Termination":    2,
                 "Mixed_Oscillation":   1,
                 "Gait_Initiation":     1,
                 "Steady_Mobile":       1,
@@ -586,7 +599,7 @@ class SMPLDataset(BaseSMPLDataset):
             for item in self.window_indices:
                 key = item[0]
                 base_k = normalize_clip_key(key)
-                stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                stratum = self.window_stratum(key, item[1], self.window_length)
                 sev = self.key_to_severity.get(base_k, 0)
 
                 mult = STRATA_OVERSAMPLE_WEIGHTS_60F.get(stratum, 1)
@@ -647,6 +660,7 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
     def __init__(self, cfg: dict, mode: str = 'train', normalizer: MotionNormalizer | None = None):
         super().__init__(cfg, mode=mode, normalizer=normalizer)
         self.max_len = cfg['windowing'].get('max_sequence_len', 200)
+        self.window_length = self.max_len
         self.stride = cfg['windowing'].get('full_seq_step_size', self.max_len)
 
         self.window_indices = []
@@ -678,7 +692,6 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
             STRATA_OVERSAMPLE_WEIGHTS_200F = {
                 "Strictly_Stationary": self.stationary_oversample_factor,
                 "Sustained_Shuffling": 5,
-                "Gait_Termination":    3,
                 "Mixed_Oscillation":   1,
                 "Gait_Initiation":     1,
                 "Steady_Mobile":       1,
@@ -688,7 +701,7 @@ class FullSequenceSMPLDataset(BaseSMPLDataset):
             for item in self.window_indices:
                 key = item[0]
                 base_k = normalize_clip_key(key)
-                stratum = self.key_to_stratum.get(base_k, "Steady_Mobile")
+                stratum = self.window_stratum(key, item[1], self.window_length)
                 sev = self.key_to_severity.get(base_k, 0)
 
                 mult = STRATA_OVERSAMPLE_WEIGHTS_200F.get(stratum, 1)

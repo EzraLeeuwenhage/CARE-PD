@@ -51,6 +51,14 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.track_branch_grads = cfg['training'].get('track_branch_grads', False)
         self.num_steps = cfg['sampling'].get('num_steps', 100)
 
+        # Gradient spike guard: skip optimizer steps whose (pre-clip) grad norm is non-finite or exceeds
+        # factor x the median of recent norms. 0 / None = off (the ablations ran without it)
+        self.grad_spike_factor = cfg['training'].get('grad_spike_factor', 0.0) or 0.0
+        self.grad_spike_window = cfg['training'].get('grad_spike_window', 200)
+        self.grad_spike_patience = cfg['training'].get('grad_spike_patience', 100)
+        self._recent_grad_norms = []
+        self._consecutive_skips = 0
+
         self.AR_window_size = cfg['windowing'].get('total_window_size', 60)
         self.prefix_len = cfg['windowing'].get('prefix_length', 15)
         self.prior_noise_scale = cfg['training'].get('prior_noise_scale', 1.0)
@@ -517,15 +525,42 @@ class ConditionalBaselineModel(pl.LightningModule):
         }
 
     def on_before_optimizer_step(self, optimizer):
-        """Logs total parameter gradient norm."""
+        """Logs total parameter gradient norm (before clipping) and applies the gradient spike guard.
+
+        Clipping alone does not stop a spike: Adam normalizes the clipped gradient per parameter, so a step in a
+        corrupted direction still moves the weights by about the full learning rate. Skipped steps set every grad
+        to None, which Adam treats as "no update" (moments and step counts untouched).
+        """
+        params = [p for p in self.parameters() if p.grad is not None]
+        if not params:
+            return
         grad_norm_total = torch.linalg.vector_norm(
-            torch.stack([
-                torch.linalg.vector_norm(p.grad.detach()) 
-                for p in self.parameters() 
-                if p.grad is not None
-            ])
+            torch.stack([torch.linalg.vector_norm(p.grad.detach()) for p in params])
         )
         self.log("train/grad_norm_total", grad_norm_total, on_step=False, on_epoch=True)
+        self.log("train/grad_norm_max", grad_norm_total, on_step=False, on_epoch=True, reduce_fx="max")
+
+        if not self.grad_spike_factor:
+            return
+        norm = grad_norm_total.item()
+        history = self._recent_grad_norms
+        warm = len(history) >= min(50, self.grad_spike_window)
+        is_spike = not math.isfinite(norm) or (warm and norm > self.grad_spike_factor * float(np.median(history)))
+        self.log("train/skipped_steps", float(is_spike), on_step=False, on_epoch=True, reduce_fx="sum")
+        if is_spike:
+            for p in params:
+                p.grad = None
+            # Every step skipped = the weights are frozen in a diverged state: stop and test the best checkpoint
+            self._consecutive_skips += 1
+            if self._consecutive_skips >= self.grad_spike_patience and not self.trainer.should_stop:
+                print(f"[Spike guard] {self._consecutive_skips} consecutive steps skipped at step "
+                      f"{self.global_step}: training diverged, stopping")
+                self.trainer.should_stop = True
+            return
+        self._consecutive_skips = 0
+        history.append(norm)
+        if len(history) > self.grad_spike_window:
+            history.pop(0)
 
     def _log_vector_field_diagnostics(self, v_pred_masked, u_true):
         """Logs vector field magnitude and directional cosine similarity diagnostics."""
@@ -580,10 +615,16 @@ class ConditionalBaselineModel(pl.LightningModule):
         checkpoint["state_dict"] = cleaned_state_dict
 
     def on_load_checkpoint(self, checkpoint):
-        """Strips '_orig_mod.' prefixes when loading checkpoints saved from compiled models."""
-        state_dict = checkpoint.get("state_dict", {})
-        cleaned_state_dict = {
-            k.replace("._orig_mod.", "."): v 
-            for k, v in state_dict.items()
-        }
-        checkpoint["state_dict"] = cleaned_state_dict
+        """Matches checkpoint keys to this model, compiled or not.
+
+        Checkpoints are saved without '_orig_mod.' prefixes. When training resumes into a model whose backbone is
+        already torch.compile'd (trainer.fit(ckpt_path=...)), the prefix is added back so the keys match.
+        """
+        own_keys = set(self.state_dict().keys())
+
+        def match(key):
+            key = key.replace("._orig_mod.", ".")
+            compiled = key.replace("backbone.", "backbone._orig_mod.", 1)
+            return compiled if (key not in own_keys and compiled in own_keys) else key
+
+        checkpoint["state_dict"] = {match(k): v for k, v in checkpoint.get("state_dict", {}).items()}

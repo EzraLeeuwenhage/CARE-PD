@@ -314,6 +314,42 @@ class JointBaselineModel(ConditionalBaselineModel):
 
         return gen_pose, gen_trans, gen_labels, y_0_prior, label_probs
 
+    @torch.no_grad()
+    def _run_oracle_label_inference(self, batch, num_steps=100, x_0=None, y_0=None, generator=None):
+        """Joint model as a severity classifier (one-shot batches).
+
+        The CTMC label process runs as in free generation, but the motion follows the training interpolant
+        x_tau = (1 - tau) x_0 + tau x_1 towards the GT motion instead of the generated motion. So the jump head sees
+        exactly its training inputs and motion errors cannot feed back into the label. (Reading the head at tau ~ 1
+        with the GT motion would mostly measure copying of y_tau, which equals the target with probability tau.)
+        Returns (labels, label_probs) as in free generation: final label and step-averaged jump-head posterior.
+        """
+        x_1 = {'pose': batch['pose'], 'trans': batch['trans']}
+        M_cond, M_pad = batch['cond_mask'], batch['pad_mask']
+        M_static = M_cond | M_pad
+        M_targ = ~M_static
+        batch_size = batch['severity'].shape[0]
+        if x_0 is None:
+            x_0 = generate_x0(
+                x_1, self.prefix_len, self.prior_noise_scale, generator=generator,
+                use_cumsum=self.use_cumsum_prior,
+                normalize_pose=self.normalize_pose, normalize_trans=self.normalize_trans,
+                root_representation=self.root_representation, prior_type=self.prior_type
+            )
+        y_tau = generate_label_prior(batch_size, self.num_classes, self.device, generator=generator) if y_0 is None \
+            else y_0.clone()
+
+        dt = 1.0 / num_steps
+        prob_sum = torch.zeros(batch_size, self.num_classes, device=self.device)
+        for step in range(num_steps):
+            tau = step * dt
+            tau_tensor = torch.full((batch_size, 1), tau, device=self.device)
+            x_tau = add(mask(x_1, M_static), mask(add(mul(x_0, 1 - tau_tensor), mul(x_1, tau_tensor)), M_targ))
+            _, Q_theta = self(x_tau, tau_tensor, y_tau, cond_mask=M_cond, pad_mask=M_pad)
+            prob_sum += F.softmax(Q_theta.float().view(batch_size, self.num_classes), dim=-1)
+            y_tau = ctmc_jump_step(y_tau, Q_theta, tau, dt, self.num_classes)
+        return y_tau, prob_sum / num_steps
+
     def _run_ar_inference(self, batch, num_steps=100, force_joint_conditioning=False, y_0=None, generator=None):
         """Generates the target sequence autoregressively and solves CTMC on the first window."""
         true_dict = {'pose': batch['pose'], 'trans': batch['trans']}

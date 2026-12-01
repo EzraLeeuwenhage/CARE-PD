@@ -208,8 +208,10 @@ def plot_label_roc_curves(y_true, y_prob, out_path, num_classes=4):
     plt.close()
 
 # GIFS
-def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, h36m_regressor, display_epoch):
-    """Executes inference on anchor sequences, then renders videos and 1D kinematic plots."""
+def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, h36m_regressor, display_epoch,
+                       paper=False):
+    """Executes inference on anchor sequences, then renders videos and 1D kinematic plots.
+    paper: thesis style (no titles inside the figures, report names, A4 width, AR window boundaries marked)."""
     render_tasks = []
     kin_plot_paths = []
 
@@ -266,6 +268,8 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
         # Render 1D Kinematic profile (GT vs Generated)
         kin_path = vis_dir / f"kinematics_1d_{sev_val}_epoch_{display_epoch}.png"
         sev_label = f"Stratum: {str(sev_val).replace('_', ' ')}" if is_stratum else f"Class {sev_val}"
+        seams = (list(range(pl_module.AR_window_size, l, pl_module.AR_window_size - pl_module.prefix_len))
+                 if pl_module.gen_mode == 'ar_rollout' else [])
         plot_anchor_kinematics_1d(
             gt_pose=gt_full_pose.detach().cpu().numpy(),
             gt_trans=gt_full_trans.detach().cpu().numpy(),
@@ -273,7 +277,9 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
             gen_trans=gen_full_trans.detach().cpu().numpy(),
             prefix_len=pl_module.prefix_len,
             sev_label=sev_label,
-            out_path=kin_path
+            out_path=kin_path,
+            paper=paper,
+            seams=seams
         )
         kin_plot_paths.append(kin_path)
 
@@ -336,7 +342,7 @@ def render_anchor_gifs(anchors, pl_module, is_joint_model, vis_dir, smpl_model, 
     gif_workers = max(1, min(pl_module.num_workers, len(render_tasks), os.cpu_count() or 1))
     gif_paths = Parallel(n_jobs=gif_workers, backend="loky")(
         delayed(render_three_way_gif)(
-            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5], is_stratum=t[6], gt_severity=t[7]
+            t[0], t[1], t[2], t[3], t[4], fps=15, gen_severity=t[5], is_stratum=t[6], gt_severity=t[7], paper=paper
         ) for t in render_tasks
     )
 
@@ -557,9 +563,7 @@ def evaluate_standard_track(standard_data, vis_out_dir, num_workers=4):
     clinical_metrics_map = [
         ("Ankle Bradykinesia", "GT_Ankle_Bradykinesia", "Gen_Ankle_Bradykinesia"),
         ("Spine Rigidity", "GT_Spine_Rigidity", "Gen_Spine_Rigidity"),
-        ("Ankle SI", "GT_Ankle_SI", "Gen_Ankle_SI"),
         ("Wrist Smoothness AUC", "GT_Wrist_Smoothness_AUC", "Gen_Wrist_Smoothness_AUC"),
-        ("Hand Smoothness AUC", "GT_Hand_Smoothness_AUC", "Gen_Hand_Smoothness_AUC"),
     ]
 
     for sev_key, metrics in smpl_cache_data.get("raw_distributions", {}).items():

@@ -23,9 +23,7 @@ H36M_FEATURES = (
 SMPL_FEATURES = (
     "ankle_bradykinesia",
     "spine_rigidity",
-    "ankle_si",
     "wrist_smoothness_auc",
-    "hand_smoothness_auc",
 )
 FEATURES = H36M_FEATURES + SMPL_FEATURES
 # Features that are defined for stationary sequences (same four as the stationary evaluation track)
@@ -189,6 +187,10 @@ class SelectionMetricTracker:
         gen = self._collect("gen", c, False)[:, STATIONARY_IDX]
         out[f"{prefix}/n_gt_class{c}"] = len(gt)
         out[f"{prefix}/n_gen_class{c}"] = len(gen)
+        # Share of generated class-c sequences that walk away (mobile), the direct measure of standstill failure
+        gen_disps = [d for _, d, s in self.rows["gen"] if s == c]
+        if gen_disps:
+            out[f"{prefix}/walkaway_class{c}"] = float(np.mean([d >= self.min_travel for d in gen_disps]))
         if len(gt) >= 4 and len(gen) >= 1:
             n_feat = gt.shape[1]
             energies = [self.comparator.compute_standardized_energy(gt[:, j], gen[:, j]) for j in range(n_feat)]

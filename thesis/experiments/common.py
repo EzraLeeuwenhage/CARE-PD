@@ -3,7 +3,9 @@
 Folder layout:
   baselines/  GT noise floor, prior-only baselines, clinical validity of the metrics (no training)
   ablations/  run, aggregate and plot the conditional-model ablations
+  main_runs/  AR vs one-shot and joint vs conditional (50k steps) + the alpha_label sweep
   analysis/   post-hoc diagnostics on trained runs (class 3, counterfactual labels, strata / dispersion)
+  protocol.yaml  the complete configuration of all runs; runs only add their own overrides
 
 Run every script from the repository root (CARE-PD/, on Colab /content/drive/MyDrive/CARE-PD), as
 `python -m thesis.experiments.<folder>.<script>`: the dataset and SMPL paths in the config are relative to it.
@@ -23,57 +25,9 @@ from thesis.src.dataloader import FullSequenceSMPLDataset, extract_patient_id, n
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # CARE-PD/ (this file: CARE-PD/thesis/experiments/common.py)
-DEFAULT_CONFIG = "thesis/configs/spatiotemporal_3d.yaml"
+# Complete experiment configuration (independent of the dev configs in thesis/configs/)
+DEFAULT_CONFIG = str(REPO_ROOT / "thesis" / "experiments" / "protocol.yaml")
 RESULTS_DIR = REPO_ROOT / "thesis" / "results"
-
-# Reference configuration of the 0a/0b experiments: conditional, one-shot, spatiotemporal model.
-# Applied on top of the YAML by every experiment script, so dev edits of the YAML cannot leak in.
-FIXED_PROTOCOL = {
-    # Model
-    "model.is_joint_model": False,
-    "model.generation_mode": "one_shot",
-    "model.backbone_type": "spatiotemporal",
-    "model.hidden_dim": 256,
-    "model.use_prefix_conditioning": True,
-    # Data / evaluation protocol
-    "windowing.min_z_travel": 0.65,
-    "training.eval_split": 0.1,
-    "training.test_split": 0.2,
-    "training.eval_shared_test_severities": [3],
-    "sampling.num_steps": 20,
-    # Optimisation (identical budget for every run)
-    "training.epochs": 350,
-    "training.learning_rate": 0.0003,
-    "training.warmup_epochs": 30,
-    "training.eta_min": 0.00005,
-    "training.batch_size": 32,
-    "training.gradient_clip_val": 2.0,
-    "training.alpha_trans": 0.5,
-    "training.pose_loss_scale": 1.0,
-    "training.mag_loss_weight": 0.0,
-    "training.prefix_cond_dropout": 0.0,
-    "training.seed": 0,
-    # Method choices that individual ablations switch off
-    "training.prior_type": "standard",
-    "training.prior_noise_scale": 1.0,
-    "training.use_cumsum_prior": True,
-    "training.strata_oversampling": True,
-    "training.stationary_oversample_factor": 5,
-    "training.kinematic_pose_weights": True,
-    # Bookkeeping: validation every 10 epochs drives checkpoint selection; the heavy W&B evaluation
-    # callback (full distribution plots + GIFs) only runs at the untrained baseline and the last epoch
-    "training.val_interval": 10,
-    "training.wandb_val_interval": 350,
-    "training.log_interval": 25,
-    "training.eval_batches": -1,
-    "training.overfit_severity_class": -1,
-    "training.limit_train_batches": None,
-    "training.limit_val_batches": None,
-    "training.resume_checkpoint": None,
-    "training.resume_trainer_state": False,
-    "training.resume_wandb_id": None,
-}
-
 
 def apply_overrides(cfg, overrides):
     """Applies {'section.key': value} overrides to a nested config dict in place."""
@@ -86,11 +40,9 @@ def apply_overrides(cfg, overrides):
 
 
 def load_protocol_config(config_path=DEFAULT_CONFIG):
-    """Base YAML with FIXED_PROTOCOL applied."""
+    """The reference experiment configuration (protocol.yaml): conditional, one-shot, spatiotemporal, 350 epochs."""
     from thesis.src.utils.pipeline_utils import load_config
-    cfg = load_config(config_path)
-    apply_overrides(cfg, FIXED_PROTOCOL)
-    return cfg
+    return load_config(config_path)
 
 
 def repo_path(path):

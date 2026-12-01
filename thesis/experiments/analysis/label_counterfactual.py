@@ -135,7 +135,7 @@ def plot(df, summary, min_travel, title, out_path):
     ax.axhline(min_travel, color=MUTED, ls="--", lw=1.2, label=f"mobile threshold ({min_travel} m)")
     ax.set_xticks(list(wide.columns))
     ax.set_xlabel("class label given to the model")
-    ax.set_ylabel("generated planar displacement (m)")
+    ax.set_ylabel("root planar displacement (m)")
     ax.set_title("Displacement per label (lines = same sequence)", loc="left", fontweight="bold")
     ax.legend(fontsize=8)
 
@@ -143,13 +143,18 @@ def plot(df, summary, min_travel, title, out_path):
     ax.plot(summary.label, summary.norm_energy_mean, color=BLUE, lw=2, marker="o")
     ax.set_xticks(list(summary.label))
     ax.set_xlabel("class label given to the model")
-    ax.set_ylabel("norm energy vs GT (mean of 4 stationary features)")
+    ax.set_ylabel("normalized energy distance")
+    # GT noise floor of the stationary track (eval_stationary/Norm_Energy_Noise_Floor of the test pipeline)
+    ax.axhline(1.025, color=MUTED, ls="--", lw=1.2)
+    ax.annotate("GT noise floor 1.03", (1.0, 1.025), xycoords=("axes fraction", "data"), xytext=(-3, 2),
+                textcoords="offset points", ha="right", va="bottom", fontsize=8, color=INK2)
     ax.set_ylim(0, summary.norm_energy_mean.max() * 1.15)
     ax.set_title("Distance to GT per label (lower = better)", loc="left", fontweight="bold")
     for a in axes:
         a.spines[["top", "right"]].set_visible(False)
         a.grid(color=GRID, lw=0.6)
-    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=11)
+    if title:
+        fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=11)
     fig.tight_layout()
     fig.savefig(out_path, dpi=200, facecolor=SURFACE)
     plt.close(fig)
@@ -162,7 +167,16 @@ def main():
     parser.add_argument("--ckpt", default=None, help="Checkpoint path (default: best-*.ckpt of the run)")
     parser.add_argument("--subset", default="stationary", choices=["stationary", "class3", "all"])
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--replot", action="store_true", help="Redraw the figure from the saved CSVs (no model)")
     args = parser.parse_args()
+
+    out_dir = results_dir("label_counterfactual") / f"{args.run}_{args.subset}"
+    if args.replot:
+        from thesis.experiments.common import load_protocol_config
+        plot(pd.read_csv(out_dir / "per_sequence.csv"), pd.read_csv(out_dir / "summary.csv"),
+             load_protocol_config(args.config)['windowing']['min_z_travel'], None, out_dir / "label_counterfactual.png")
+        print(f"Redrawn: {out_dir}")
+        return
 
     from thesis.experiments.ablations.run_ablation import build_cfg
     from thesis.src.dataloader import get_dataloader
@@ -183,14 +197,11 @@ def main():
     df, gen_feats, gt_feats = run_counterfactual(model, test_loader, cfg, device, args.subset, seed=args.seed)
     summary = summarize(df, gen_feats, gt_feats, SelectionMetricTracker(cfg['windowing']['min_z_travel']).comparator)
 
-    out_dir = results_dir("label_counterfactual") / f"{args.run}_{args.subset}"
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_csv(out_dir / "per_sequence.csv", index=False)
     summary.to_csv(out_dir / "summary.csv", index=False)
     print(summary.round(3).to_string(index=False))
-    plot(df, summary, cfg['windowing']['min_z_travel'],
-         f"Counterfactual labels on {args.subset} test sequences ({args.run}, n = {df.seq_id.nunique()})",
-         out_dir / "label_counterfactual.png")
+    plot(df, summary, cfg['windowing']['min_z_travel'], None, out_dir / "label_counterfactual.png")
     print(f"Saved: {out_dir}")
 
 

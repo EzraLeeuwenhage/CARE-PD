@@ -87,12 +87,10 @@ class SMPLEvaluator:
     # CLINICAL GAIT METRICS (BRADYKINESIA, RIGIDITY, SMOOTHNESS)
     # -------------------------------------------------------------
     def compute_clinical_metrics(self, seq_pose):
-        """Extracts the 5 core clinical metrics from sequence poses:
+        """Extracts the 3 core clinical metrics from sequence poses:
         1. Ankle Bradykinesia: min(L, R) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
         2. Spine Rigidity: mean(Spine2, Spine3) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
-        3. Ankle SI: Robinson Symmetry Index on bilateral ankles (%)
-        4. Wrist Smoothness AUC: max(L, R) relative PSD energy in jitter band (3.0–8.0 Hz, %)
-        5. Hand Smoothness AUC: max(L, R) relative PSD energy in jitter band (3.0–8.0 Hz, %)
+        3. Wrist Smoothness AUC: max(L, R) relative PSD energy in jitter band (3.0–8.0 Hz, %)
         """
         rot_mats = pose_to_rmat(seq_pose)
         if isinstance(rot_mats, torch.Tensor):
@@ -103,9 +101,7 @@ class SMPLEvaluator:
             return {
                 "ankle_bradykinesia": np.nan,
                 "spine_rigidity": np.nan,
-                "ankle_si": np.nan,
-                "wrist_smoothness_auc": np.nan,
-                "hand_smoothness_auc": np.nan
+                "wrist_smoothness_auc": np.nan
             }
 
         # Calculate relative angular velocities on SO(3)
@@ -172,11 +168,10 @@ class SMPLEvaluator:
             
             return jitter_energy_pct
 
-        # Ankle Bradykinesia & Symmetry Index (L_Ankle=7, R_Ankle=8)
+        # Ankle Bradykinesia (L_Ankle=7, R_Ankle=8)
         auc_l_ank = _compute_phys_auc(7)
         auc_r_ank = _compute_phys_auc(8)
         ankle_bradykinesia = min(auc_l_ank, auc_r_ank)
-        ankle_si = (2.0 * abs(auc_l_ank - auc_r_ank) / (auc_l_ank + auc_r_ank + 1e-8)) * 100.0
 
         # Spine Rigidity (Spine2=6, Spine3=9)
         auc_s2 = _compute_phys_auc(6)
@@ -188,17 +183,10 @@ class SMPLEvaluator:
         jit_r_wri = _compute_smoothness_auc(21)
         wrist_smoothness_auc = max(jit_l_wri, jit_r_wri)
 
-        # Hand Smoothness AUC (L_Hand=22, R_Hand=23)
-        jit_l_hnd = _compute_smoothness_auc(22)
-        jit_r_hnd = _compute_smoothness_auc(23)
-        hand_smoothness_auc = max(jit_l_hnd, jit_r_hnd)
-
         return {
             "ankle_bradykinesia": ankle_bradykinesia,
             "spine_rigidity": spine_rigidity,
-            "ankle_si": ankle_si,
-            "wrist_smoothness_auc": wrist_smoothness_auc,
-            "hand_smoothness_auc": hand_smoothness_auc
+            "wrist_smoothness_auc": wrist_smoothness_auc
         }
 
     def evaluate_from_memory(
@@ -263,9 +251,7 @@ class SMPLEvaluator:
             metric_fields = [
                 ("ankle_bradykinesia", "Ankle_Bradykinesia"),
                 ("spine_rigidity", "Spine_Rigidity"),
-                ("ankle_si", "Ankle_SI"),
-                ("wrist_smoothness_auc", "Wrist_Smoothness_AUC"),
-                ("hand_smoothness_auc", "Hand_Smoothness_AUC")
+                ("wrist_smoothness_auc", "Wrist_Smoothness_AUC")
             ]
 
             # Bin GT clinical features by actual Ground Truth label

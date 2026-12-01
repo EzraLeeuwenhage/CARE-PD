@@ -1,6 +1,9 @@
 import os
 import argparse
 import json
+import math
+import random
+import time
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
@@ -33,19 +36,59 @@ from thesis.src.utils.pipeline_utils import (
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"
 
 
-def run_test_evaluation(model, test_loader, cfg, is_joint_model, device, desc="Generating Final Test Set"):
+def run_test_evaluation(model, test_loader, cfg, is_joint_model, device, desc="Generating Final Test Set",
+                        force_joint_conditioning=False):
     """Generates one sample per test sequence with `model` and computes all final test metrics.
 
     Shared by the training pipeline and the experiment scripts (e.g. the prior-only baseline), so every
     reported test number goes through the exact same path. Returns (scalar + image-free metrics, vis_dir).
+    force_joint_conditioning (joint model only): fix the label to the GT severity instead of generating it.
     """
     min_z_travel = cfg['windowing'].get('min_z_travel', 0.5)
     num_workers = cfg['training'].get('num_workers', 4)
 
+    # Generation cost. Warm-up batch first (torch.compile, CUDA kernels), with all RNG states restored afterwards so
+    # the test generations do not depend on it. Then count network evaluations and time only the network calls
+    # (CUDA-synchronized), besides the wall-clock time of the whole generation loop.
+    rng_states = (torch.random.get_rng_state(), np.random.get_state(), random.getstate(),
+                  torch.cuda.get_rng_state_all() if device.type == "cuda" else None)
+    generate_trajectories(model=model, dataloader=test_loader, num_steps=cfg['sampling']['num_steps'], device=device,
+                          max_batches=1, desc="Warm-up (not evaluated)", is_joint_model=is_joint_model,
+                          force_joint_conditioning=force_joint_conditioning)
+    torch.random.set_rng_state(rng_states[0])
+    np.random.set_state(rng_states[1])
+    random.setstate(rng_states[2])
+    if rng_states[3] is not None:
+        torch.cuda.set_rng_state_all(rng_states[3])
+
+    def sync():
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+
+    n_forward, model_seconds, t_call = [0], [0.0], [0.0]
+
+    def before_forward(*_):
+        sync()
+        t_call[0] = time.perf_counter()
+
+    def after_forward(*_):
+        sync()
+        model_seconds[0] += time.perf_counter() - t_call[0]
+        n_forward[0] += 1
+
+    hooks = [model.register_forward_pre_hook(before_forward), model.register_forward_hook(after_forward)]
+    sync()
+    t_start = time.perf_counter()
     synthetic_data = generate_trajectories(
         model=model, dataloader=test_loader, num_steps=cfg['sampling']['num_steps'],
         device=device, max_batches=-1, desc=desc, is_joint_model=is_joint_model,
+        force_joint_conditioning=force_joint_conditioning,
     )
+    sync()
+    gen_seconds = time.perf_counter() - t_start
+    for h in hooks:
+        h.remove()
+    n_sequences = len(synthetic_data["severities"])
 
     if is_joint_model:
         gt_sevs = np.array(synthetic_data["severities"])
@@ -80,6 +123,14 @@ def run_test_evaluation(model, test_loader, cfg, is_joint_model, device, desc="G
     if is_joint_model:
         dist_metrics["test_metrics/label_accuracy"] = test_label_acc
 
+    # The test loader is sorted by length, so all sequences of a batch share the batch's forward calls
+    dist_metrics["test_cost/gen_ms_per_sequence"] = 1000.0 * gen_seconds / max(n_sequences, 1)
+    dist_metrics["test_cost/model_ms_per_sequence"] = 1000.0 * model_seconds[0] / max(n_sequences, 1)
+    dist_metrics["test_cost/device"] = torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu"
+    dist_metrics["test_cost/nfe_per_sequence"] = n_forward[0] / max(len(test_loader), 1)
+    if cfg['training'].get('total_steps'):
+        dist_metrics["test_cost/total_steps"] = float(cfg['training']['total_steps'])
+
     # Same selection metric (W1 macro over classes 0-2) + class-3 normalized energy distance / noise floor as on eval
     tracker = SelectionMetricTracker(min_travel=min_z_travel)
     tracker.add_data_dict(synthetic_data, is_joint_model)
@@ -95,9 +146,76 @@ def run_test_evaluation(model, test_loader, cfg, is_joint_model, device, desc="G
 def save_scalar_metrics(metrics, path):
     """Writes the scalar entries of a metrics dict to JSON (for offline aggregation of runs)."""
     scalars = {k: float(v) for k, v in metrics.items() if isinstance(v, (int, float, np.integer, np.floating))}
+    scalars.update({k: v for k, v in metrics.items() if isinstance(v, str) and k.startswith("test_cost/")})
     with open(path, 'w') as f:
         json.dump(scalars, f, indent=2, sort_keys=True)
     print(f"[Metrics] Saved {len(scalars)} scalar test metrics to: {path}")
+
+
+def resolve_step_budget(cfg, steps_per_epoch):
+    """training.total_steps -> epochs, warmup and validation intervals (in place). No-op when total_steps is unset.
+
+    Generation modes have different epoch sizes (AR: 60-frame windows, one-shot: full sequences), so a fixed number
+    of optimizer steps is the comparable budget. Warmup keeps the 30/350 fraction of the epoch-based protocol and
+    `num_validations` validations are spread evenly over training; the heavy W&B callback runs at the end only.
+    """
+    t = cfg['training']
+    if not t.get('total_steps'):
+        return
+    epochs = max(1, math.ceil(t['total_steps'] / max(steps_per_epoch, 1)))
+    t['epochs'] = epochs
+    t['warmup_epochs'] = max(1, round(epochs * 30 / 350))
+    t['val_interval'] = max(1, epochs // t.get('num_validations', 35))
+    t['wandb_val_interval'] = epochs
+    t['wandb_eval_epochs'] = wandb_eval_epochs(epochs, t['val_interval'], t.get('wandb_eval_points', 2))
+    print(f"[Budget] {t['total_steps']} steps / {steps_per_epoch} steps per epoch -> {epochs} epochs "
+          f"(warmup {t['warmup_epochs']}, validation every {t['val_interval']}, "
+          f"W&B evaluation at epochs 0 + {t['wandb_eval_epochs']})")
+
+
+def wandb_eval_epochs(epochs, val_interval, points):
+    """Epochs of the heavy W&B evaluation besides the untrained baseline (epoch 0): `points` - 1 validation epochs
+    spread evenly up to the last validation (Lightning only validates at multiples of val_interval, so the last
+    epoch itself may have no validation). points=3 -> start, middle, end."""
+    if points <= 1:
+        return []
+    last = (epochs // val_interval) * val_interval
+    n_vals = last // val_interval
+    return sorted({max(1, round(n_vals * k / (points - 1))) * val_interval for k in range(1, points)})
+
+
+def apply_auto_resume(cfg, out_dir_path):
+    """training.auto_resume: continue from checkpoints/last.ckpt (weights, optimizer, epoch, W&B run) when a previous
+    attempt of this run stopped before writing its final metrics file."""
+    t = cfg['training']
+    final = out_dir_path / ("val_metrics.json" if t.get('skip_test') else "test_metrics.json")
+    last = out_dir_path / "checkpoints" / "last.ckpt"
+    id_file = out_dir_path / "wandb_run_id.txt"
+    if t.get('resume_checkpoint'):
+        return  # an explicit resume (e.g. from the best checkpoint after a divergence) wins over last.ckpt
+    if t.get('auto_resume') and last.exists() and not final.exists():
+        # Never continue a checkpoint trained under another step budget (its LR schedule and epoch count differ)
+        saved = torch.load(last, map_location="cpu", weights_only=False).get('hyper_parameters', {}).get('cfg', {})
+        saved_budget = saved.get('training', {}).get('total_steps')
+        if saved_budget != t.get('total_steps'):
+            raise RuntimeError(f"[Auto-resume] {last} was trained with total_steps={saved_budget}, this run uses "
+                               f"{t.get('total_steps')}. Move {out_dir_path} aside to start over.")
+        t['resume_checkpoint'] = str(last)
+        t['resume_trainer_state'] = True
+        t['resume_wandb_id'] = id_file.read_text().strip() if id_file.exists() else None
+        print(f"[Auto-resume] Continuing from {last} (W&B run {t['resume_wandb_id']})")
+
+
+def save_validation_metrics(model, eval_loader, best_ckpt, train_metrics, path):
+    """skip_test runs: validate the selected checkpoint without logger/callbacks and store its scalar metrics."""
+    model_class = type(model)
+    if best_ckpt and Path(best_ckpt).exists():
+        model = model_class.load_from_checkpoint(str(best_ckpt), cfg=model.cfg, weights_only=False)
+    trainer = pl.Trainer(logger=False, callbacks=[], enable_progress_bar=False, precision="bf16-mixed",
+                         accelerator="auto", devices=1, enable_checkpointing=False)
+    trainer.validate(model, dataloaders=eval_loader, verbose=False)
+    metrics = {**train_metrics, **{k: v.item() if torch.is_tensor(v) else v for k, v in trainer.callback_metrics.items()}}
+    save_scalar_metrics(metrics, path)
 
 
 def main(cfg):
@@ -120,6 +238,8 @@ def main(cfg):
     local_wandb_dir = Path(os.environ.get("WANDB_DIR", "/content/wandb_runtime"))
     local_wandb_dir.mkdir(parents=True, exist_ok=True)
 
+    apply_auto_resume(cfg, out_dir_path)
+
     # optionally load model and trainer state from checkpoint
     resume_ckpt = cfg['training'].get('resume_checkpoint', None)
     resume_trainer_state = cfg['training'].get('resume_trainer_state', False)
@@ -136,6 +256,7 @@ def main(cfg):
         resume="allow" if is_resuming else None,
     )
     wandb_logger = WandbLogger(experiment=run)
+    (out_dir_path / "wandb_run_id.txt").write_text(run.id)  # lets auto_resume continue this W&B run
 
     print(f"\nStarting model train-test pipeline for '{model_name}' (Joint Model: {is_joint_model})...")
     print(f"Allocated vCPUs: {os.cpu_count()}")
@@ -148,6 +269,13 @@ def main(cfg):
     test_loader = get_dataloader(cfg, mode='test', normalizer=normalizer)
 
     cfg['normalizer'] = normalizer
+
+    # Optional step budget (sets epochs / warmup / validation intervals before the model reads them)
+    resolve_step_budget(cfg, len(train_loader))
+    epochs = cfg['training']['epochs']
+    run.config.update({k: cfg['training'].get(k) for k in ('epochs', 'warmup_epochs', 'val_interval',
+                                                           'wandb_val_interval', 'wandb_eval_epochs')},
+                      allow_val_change=True)
 
     # Load model from checkpoint if specified, otherwise initialize a new model
     if resume_ckpt:
@@ -168,8 +296,15 @@ def main(cfg):
     wandb_val_interval = cfg['training'].get('wandb_val_interval', 50)
 
     print_callback = EpochAndValPrintCallback(train_interval=log_interval, val_interval=val_interval)
-    wandb_eval_callback = WandBEvaluationCallback(cfg=cfg, eval_interval=wandb_val_interval)
-    
+    wandb_eval_callback = WandBEvaluationCallback(cfg=cfg, eval_interval=wandb_val_interval,
+                                                  eval_epochs=cfg['training'].get('wandb_eval_epochs'))
+
+    # Optional periodic checkpoints (weights only), next to best and last: for figures of the model during training
+    every_n_steps = cfg['training'].get('checkpoint_every_n_steps', 0)
+    periodic_ckpt = [ModelCheckpoint(dirpath=str(out_dir_path / "checkpoints" / "periodic"), filename="step-{step}",
+                                     every_n_train_steps=every_n_steps, save_top_k=-1, save_weights_only=True,
+                                     auto_insert_metric_name=False)] if every_n_steps else []
+
     # Checkpoint selection: macro-averaged standardized W1 over severity classes 0-2 (lower is better)
     checkpoint_callback = ModelCheckpoint(
         monitor="val_dist/norm_w1_macro",
@@ -183,9 +318,10 @@ def main(cfg):
 
     trainer = pl.Trainer(
         logger=wandb_logger,
-        callbacks=[print_callback, checkpoint_callback, wandb_eval_callback],
+        callbacks=[print_callback, checkpoint_callback, wandb_eval_callback, *periodic_ckpt],
         enable_progress_bar=False,
         max_epochs=epochs,
+        max_steps=cfg['training'].get('max_steps') or -1,  # optional early stop; the LR schedule still follows total_steps
         precision="bf16-mixed",                 # Solves attention overflows
         gradient_clip_val=gradient_clip_val,    # Solves gradient shocks
         accelerator="auto",
@@ -215,10 +351,20 @@ def main(cfg):
     trainer.save_checkpoint(str(final_ckpt_path))
     print(f"[Checkpoint] Successfully saved final epoch checkpoint to: {final_ckpt_path}")
 
-    print("\n--- PHASE 2: DATASET GENERATION ---")
     best_model_path = checkpoint_callback.best_model_path
     target_ckpt = best_model_path if (best_model_path and Path(best_model_path).exists()) else resume_ckpt
 
+    if cfg['training'].get('skip_test', False):
+        # Short tuning runs (e.g. the alpha_label sweep): select on the eval split only, never touch the test set
+        print("\n--- PHASE 2: VALIDATION OF THE SELECTED CHECKPOINT (test skipped) ---")
+        train_metrics = {k: v.item() if torch.is_tensor(v) else v
+                         for k, v in trainer.callback_metrics.items() if k.startswith("train/")}
+        save_validation_metrics(model, eval_loader, target_ckpt, train_metrics, out_dir_path / "val_metrics.json")
+        run.finish()
+        print("\nPipeline Finished Successfully!")
+        return
+
+    print("\n--- PHASE 2: DATASET GENERATION ---")
     if overfit_severity_class == -1:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 

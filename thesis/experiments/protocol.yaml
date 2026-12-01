@@ -1,0 +1,117 @@
+# Complete configuration of every experiment run (baselines, ablations, main runs, analyses).
+#
+# This is the reference protocol: conditional, one-shot, spatiotemporal model, 350 epochs (the ablation setup).
+# Every key the code reads is listed here, so the dev config in thesis/configs/ cannot affect the experiments.
+# Runs differ from this file only by their own overrides:
+#   ablations/run_ablation.py   ABLATIONS / OPTIONAL_ABLATIONS (one change per run)
+#   main_runs/run_main.py       MAIN_PROTOCOL / SWEEP_PROTOCOL (50k-step budget, ...) + MAIN_RUNS / SWEEP_RUNS
+# Dataset and SMPL paths are relative to the repository root (CARE-PD/), so run scripts from there.
+
+model:
+  name: "Experiment"                  # replaced per run (Ablation-Cond-OneShot-<name>, Main-<name>)
+  generation_mode: "one_shot"         # "one_shot" | "ar_rollout"
+  backbone_type: "spatiotemporal"     # "spatiotemporal" | "mlp"
+  is_joint_model: false
+  hidden_dim: 256
+  num_heads: 8                        # attention heads (d_k = 32)
+  num_layers: 4                       # factored spatio-temporal blocks
+  class_embed_dim: 64                 # nn.Embedding(4, 64)
+  time_embed_dim: 64                  # SinusoidalEmbedding(64) with tau * 1000
+  num_classes: 4
+  use_prefix_conditioning: true       # bounded prefix kinematic descriptors in the global conditioning
+  prefix_embed_dim: 32
+  max_prefix_cond_scale: 0.25         # cap on the prefix conditioning residual
+
+data:
+  representation: "3D"
+  num_joints: 24
+  root_representation: "velocity"
+  normalize: true
+  normalize_pose: true
+  normalize_trans: true
+  smpl_path: "thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"
+  patient_prefix: "all"
+  severity_labels_path: "thesis/data/metadata/pd_gam_labels.json"
+  walking_strata_labels_path: "thesis/data/metadata/walking_strata_labels.json"  # uses walking_strata_labels_200f.json next to it (python -m thesis.src.walking_strata); training windows are labelled on the fly
+
+windowing:
+  total_window_size: 60               # AR window
+  prefix_length: 15
+  step_size: 45                       # AR stride (= new frames per window)
+  max_sequence_len: 200               # one-shot length, full-sequence evaluation
+  full_seq_step_size: 100             # one-shot training window stride
+  min_z_travel: 0.65                  # planar displacement (m) separating stationary from mobile sequences
+  filter_z_travel: false
+
+training:
+  # Split (subject-exclusive 70/10/20; class-3 test sequences shared into eval for monitoring only)
+  eval_split: 0.1
+  test_split: 0.2
+  eval_shared_test_severities: [3]
+  split_seed: 42
+  seed: 0                             # model init, noise, data order
+
+  # Optimisation
+  epochs: 350                         # replaced by total_steps when that is set
+  total_steps: null                   # fixed optimizer-step budget (main runs: 50k); derives epochs / warmup / intervals
+  max_steps: null                     # stop at this optimizer step, keeping the total_steps LR schedule (truncation)
+  learning_rate: 0.0003
+  warmup_epochs: 30
+  eta_min: 0.00005
+  batch_size: 32
+  shuffle: true
+  gradient_clip_val: 2.0
+  grad_spike_factor: 0.0              # skip steps with grad norm > factor x recent median (0 = off; main runs: 10)
+  grad_spike_window: 200              # number of recent steps for that median
+  grad_spike_patience: 100            # stop training after this many consecutive skipped steps (diverged)
+  compile_backbone: true
+
+  # Loss
+  alpha_trans: 0.50                   # translation vs pose
+  alpha_label: 0.05                   # CTMC label vs motion (joint model only)
+  pose_loss_scale: 1.0
+  mag_loss_weight: 0.0
+  kinematic_pose_weights: true        # joint-importance weighted pose loss
+
+  # Prior and conditioning
+  prior_type: "standard"              # "standard" | "adaptive"
+  prior_noise_scale: 1.0
+  use_cumsum_prior: true              # only acts on the absolute root representation
+  prefix_cond_dropout: 0.0
+  prefix_noise_std: 0.05              # AR exposure-bias mitigation (AR only)
+
+  # Data balancing
+  strata_oversampling: true
+  stationary_oversample_factor: 5
+
+  # Validation, logging, checkpoint selection (on val_dist/norm_w1_macro)
+  val_interval: 10                    # replaced when total_steps is set
+  num_validations: 35                 # validations spread over training when total_steps is set
+  wandb_val_interval: 350             # heavy W&B evaluation callback: untrained baseline + last epoch
+  wandb_eval_points: 2                # with total_steps: W&B evaluations incl. the untrained baseline (3 = start, middle, end)
+  paper_figures: false                # W&B anchor plots and GIFs in thesis style (no titles inside, report names)
+  checkpoint_every_n_steps: 0         # extra weights-only checkpoints every n optimizer steps (0 = off)
+  log_interval: 25
+  eval_batches: -1
+  num_workers: 9
+  use_fixed_anchors: true
+  track_branch_grads: false
+  wandb_group: null                   # set per run
+
+  # Run control
+  skip_test: false                    # validation-only tuning runs (alpha_label sweep)
+  auto_resume: false                  # continue from checkpoints/last.ckpt after an interruption
+  resume_checkpoint: null
+  resume_trainer_state: false
+  resume_wandb_id: null
+  limit_train_batches: null
+  limit_val_batches: null
+  overfit_severity_class: -1
+  overfit_seed: 42
+
+sampling:
+  num_steps: 20
+
+paths:
+  weights_dir: "thesis/data/checkpoints"
+  output_dir: "thesis/data/processed/{model_name}"   # replaced per run

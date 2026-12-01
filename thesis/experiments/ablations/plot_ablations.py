@@ -37,7 +37,7 @@ FLOOR, REF, SPREAD = "GT noise floor", "reference (mean of seeds)", "reference s
 PRIOR_ADA = "prior only adaptive"
 ABLATION_ORDER = ["no_prefix_cond", "adaptive_prior", "no_oversampling", "stationary_x1", "high_stationary",
                   "uniform_weights", "backbone_mlp"]
-LABELS = {REF: "reference (x5)", "no_prefix_cond": "no prefix cond.", "adaptive_prior": "adaptive prior",
+LABELS = {REF: "reference (x5)", "no_prefix_cond": "no obs.-frame cond.", "adaptive_prior": "adaptive prior",
           "no_oversampling": "no oversampling", "stationary_x1": "stationary x1", "high_stationary": "stationary x16",
           "uniform_weights": "uniform joint weights", "backbone_mlp": "MLP backbone"}
 
@@ -47,7 +47,7 @@ AXIS_LABELS = {W1: "Norm W1 macro, classes 0-2 (lower = better)", ST: "Norm ener
 W1_PANELS = [(W1, "Macro (classes 0-2)"), ("Norm W1 cls 0", "Class 0"), ("Norm W1 cls 1", "Class 1"),
              ("Norm W1 cls 2", "Class 2")]
 HEATMAP_COLS = [(W1, "Norm W1 macro"), ("Norm W1 cls 0", "Norm W1 class 0"), ("Norm W1 cls 1", "Norm W1 class 1"),
-                ("Norm W1 cls 2", "Norm W1 class 2"), (ST, "Norm energy stationary"), (FOOT, "Foot displacement")]
+                ("Norm W1 cls 2", "Norm W1 class 2"), (ST, "Norm energy stationary"), (E3, "Norm energy class 3")]
 
 
 def style():
@@ -125,13 +125,16 @@ def plot_mobile_realism(df, runs, seeds, out_dir):
         ax.set_xlabel("norm W1 (lower = better)")
         ax.grid(axis="y", visible=False)
     axes[0].set_yticks(y, [LABELS.get(r, r) for r in runs])
-    fig.suptitle("Mobile walking realism per ablation", x=0.01, ha="left", fontweight="bold", fontsize=11)
     fig.tight_layout()
     fig.savefig(out_dir / "mobile_realism_ablation.png", dpi=200)
     plt.close(fig)
 
 
+STATIONARY_FLOOR = 1.025  # eval_stationary/Norm_Energy_Noise_Floor of the test pipeline (GT halves, same test set)
+
+
 def plot_stationary_oversampling(df, seeds, out_dir):
+    """Stationary norm energy against the stationary oversampling factor, with GT floor and prior-only baselines."""
     steps = [("no_oversampling", "off\n(no strata\noversampling)"), ("stationary_x1", "x1"), (REF, "x5\n(reference)"),
              ("high_stationary", "x16")]
     steps = [(r, lab) for r, lab in steps if r in df.index]
@@ -139,30 +142,42 @@ def plot_stationary_oversampling(df, seeds, out_dir):
     pos = {r: 1.0 + i for i, r in enumerate(factors)}
     if "no_oversampling" in df.index:
         pos["no_oversampling"] = 0.0
-    panels = [(ST, "Norm energy stationary", [(PRIOR_ADA, "prior only (adaptive)", ":")]),
-              (E3, "Norm energy class 3", [(FLOOR, "GT floor", "--"), (PRIOR_ADA, "prior only (adaptive)", ":")]),
-              (W1, "Norm W1 macro (mobile, classes 0-2)", [(FLOOR, "GT floor", "--")])]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 3.9))
-    for ax, (col, title, lines) in zip(axes, panels):
-        ax.plot([pos[r] for r in factors], df.loc[factors, col], color=BLUE, lw=2, zorder=2)
-        for r in factors:
-            ax.plot(pos[r], df.at[r, col], "o", ms=8, color=INK2 if r == REF else BLUE, mec=SURFACE, mew=1.5, zorder=3)
-        if "no_oversampling" in pos:
-            ax.plot(0, df.at["no_oversampling", col], "o", ms=8, mfc=SURFACE, mec=BLUE, mew=2, zorder=3)
-            ax.axvline(0.5, color=GRID, lw=1)
-        draw_seeds(ax, seeds, col, pos[REF])
-        for row, label, ls in lines:
-            if row in df.index and np.isfinite(df.at[row, col]):
-                ref_line(ax, df.at[row, col], f"{label} {df.at[row, col]:.2f}", ls=ls)
-        ax.set_xticks([pos[r] for r, _ in steps], [lab for _, lab in steps], fontsize=8)
-        ax.set_xlabel("stationary oversampling factor")
-        ax.set_title(title + " (lower = better)", loc="left")
-        ax.grid(axis="x", visible=False)
-        lo = min([df.loc[[r for r, _ in steps], col].min()] + [df.at[r, col] for r, _, _ in lines if r in df.index])
-        ax.set_ylim(min(0, lo), df.loc[[r for r, _ in steps], col].max() * 1.15)
-    fig.suptitle("Effect of the stationary oversampling factor on stationary and mobile realism",
-                 x=0.01, ha="left", fontweight="bold", fontsize=11)
+    fig, ax = plt.subplots(figsize=(6.4, 3.9))
+    ax.plot([pos[r] for r in factors], df.loc[factors, ST], color=BLUE, lw=2, zorder=2)
+    for r in factors:
+        ax.plot(pos[r], df.at[r, ST], "o", ms=8, color=INK2 if r == REF else BLUE, mec=SURFACE, mew=1.5, zorder=3)
+    if "no_oversampling" in pos:
+        ax.plot(0, df.at["no_oversampling", ST], "o", ms=8, mfc=SURFACE, mec=BLUE, mew=2, zorder=3)
+        ax.axvline(0.5, color=GRID, lw=1)
+    # Single reference seeds: from the run files if present, else mean +- half the seed spread from the CSV
+    seed_vals = [s[ST] for s in seeds.values() if ST in s]
+    if not seed_vals and SPREAD in df.index and np.isfinite(df.at[SPREAD, ST]):
+        m, d = df.at[REF, ST], df.at[SPREAD, ST] / 2
+        seed_vals = [m - d, m + d]
+    for v in seed_vals:
+        ax.plot(pos[REF], v, "o", ms=5, mfc=SURFACE, mec=INK2, mew=1.2, zorder=4)
+
+    lines = [(STATIONARY_FLOOR, "GT noise floor", "--"),
+             (df.at["prior only standard", ST] if "prior only standard" in df.index else np.nan, "standard prior only", "-."),
+             (df.at[PRIOR_ADA, ST] if PRIOR_ADA in df.index else np.nan, "adaptive prior only", ":")]
+    for value, label, ls in lines:
+        if np.isfinite(value):
+            ax.axhline(value, color=MUTED, ls=ls, lw=1.2, zorder=1)
+            # right end, above the line: the left side holds the no-oversampling marker
+            ax.annotate(f"{label} {value + 1e-9:.2f}", (1.0, value), xycoords=("axes fraction", "data"),
+                        xytext=(-3, 2), textcoords="offset points", ha="right", va="bottom", fontsize=7.5,
+                        color=INK2)
+
+    handles = [Line2D([], [], marker="o", ls="", ms=8, color=INK2, mec=SURFACE, label="reference (mean of 2 seeds)"),
+               Line2D([], [], marker="o", ls="", ms=5, mfc=SURFACE, mec=INK2, label="reference, single seeds"),
+               Line2D([], [], marker="o", ls="", ms=8, mfc=SURFACE, mec=BLUE, mew=2, label="no strata oversampling")]
+    ax.legend(handles=handles, loc="upper right", fontsize=7.5, frameon=False)
+    ax.set_xticks([pos[r] for r, _ in steps], [lab for _, lab in steps], fontsize=8)
+    ax.set_xlabel("stationary oversampling factor")
+    ax.set_ylabel("norm energy stationary (lower = better)")
+    ax.grid(axis="x", visible=False)
+    ax.set_ylim(0, max(df.loc[[r for r, _ in steps], ST].max(), lines[1][0] if np.isfinite(lines[1][0]) else 0) * 1.18)
     fig.tight_layout()
     fig.savefig(out_dir / "stationary_oversampling.png", dpi=200)
     plt.close(fig)
@@ -206,8 +221,6 @@ def plot_metric_relations(df, runs, seeds, out_dir):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
     scatter_panel(axes[0], df, runs, seeds, W1, ST, "Trade-off: mobile vs stationary realism", front=True)
     scatter_panel(axes[1], df, runs, seeds, ST, E3, "Stationary vs class-3 norm energy")
-    fig.suptitle("Mobile vs stationary realism per ablation (each point = one run)",
-                 x=0.01, ha="left", fontweight="bold", fontsize=11)
     fig.tight_layout()
     fig.savefig(out_dir / "metric_relations.png", dpi=200)
     plt.close(fig)
@@ -249,8 +262,6 @@ def plot_delta_heatmap(df, runs, spread, out_dir, cap=40):
     cb = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
     cb.set_label(f"% change vs reference (clipped at ±{cap}%)", color=INK2)
     cb.outline.set_visible(False)
-    ax.set_title("Relative change per ablation vs the reference model (lower = better: blue = improvement)",
-                 loc="left", fontsize=9.5)
     fig.tight_layout()
     fig.savefig(out_dir / "delta_heatmap.png", dpi=200)
     plt.close(fig)
