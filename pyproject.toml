@@ -31,9 +31,13 @@ dependencies = [
     "lightning>=2.6.0",
     "moviepy>=2.2.1",
     "ffmpeg>=1.4",
-    "ruff>=0.17.6",
-    "codespell>=2.4.3",
 ]
 
 [tool.uv.extra-build-dependencies]
 chumpy = ["pip"]
+
+[dependency-groups]
+dev = [
+    "codespell>=2.4.3",
+    "ruff>=0.17.6",
+]
