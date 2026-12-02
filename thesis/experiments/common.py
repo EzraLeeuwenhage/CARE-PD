@@ -1,15 +1,15 @@
-"""Shared helpers for the experiment scripts (run locally on CPU or on Colab).
+"""Shared helpers for the experiment scripts.
 
 Folder layout:
-  baselines/  GT noise floor, prior-only baselines, clinical validity of the metrics (no training)
-  ablations/  run, aggregate and plot the conditional-model ablations
-  main_runs/  AR vs one-shot and joint vs conditional (50k steps) + the alpha_label sweep
-  analysis/   post-hoc diagnostics on trained runs (class 3, counterfactual labels, strata / dispersion)
+  baselines/  GT noise floor, prior-only baseline, clinical validity of the metrics (no training)
+  ablations/  runs of the conditional-model ablations
+  main_runs/  the main runs (AR vs one-shot, joint vs conditional) and the alpha_label sweep
+  analysis/   analyses of trained runs (AR vs one-shot, counterfactual labels, forced joint evaluation)
   protocol.yaml  the complete configuration of all runs; runs only add their own overrides
 
-Run every script from the repository root (CARE-PD/, on Colab /content/drive/MyDrive/CARE-PD), as
-`python -m thesis.experiments.<folder>.<script>`: the dataset and SMPL paths in the config are relative to it.
-Output, results and checkpoint folders are resolved against REPO_ROOT, so they are found from anywhere.
+Run every script from the repository root, as `python -m thesis.experiments.<folder>.<script>`: the dataset
+and SMPL paths in the config are relative to it. Output, results and checkpoint folders are resolved against
+REPO_ROOT, so they are found from anywhere.
 """
 
 import contextlib
@@ -21,13 +21,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, extract_patient_id, normalize_clip_key
+from thesis.src.data_splits import extract_patient_id, normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
+from thesis.src.utils.pipeline_utils import load_config
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # CARE-PD/ (this file: CARE-PD/thesis/experiments/common.py)
 # Complete experiment configuration (independent of the dev configs in thesis/configs/)
 DEFAULT_CONFIG = str(REPO_ROOT / "thesis" / "experiments" / "protocol.yaml")
 RESULTS_DIR = REPO_ROOT / "thesis" / "results"
+
 
 def apply_overrides(cfg, overrides):
     """Applies {'section.key': value} overrides to a nested config dict in place."""
@@ -41,7 +44,6 @@ def apply_overrides(cfg, overrides):
 
 def load_protocol_config(config_path=DEFAULT_CONFIG):
     """The reference experiment configuration (protocol.yaml): conditional, one-shot, spatiotemporal, 350 epochs."""
-    from thesis.src.utils.pipeline_utils import load_config
     return load_config(config_path)
 
 
@@ -57,26 +59,29 @@ def saved_run_dirs(config=DEFAULT_CONFIG, include_priors=True):
     Ablation runs live in thesis/data/processed/Ablation-Cond-OneShot-<name>/ (see ablations/run_ablation.py).
     """
     from thesis.experiments.ablations.run_ablation import ALL_RUNS, build_cfg
-    from thesis.src.utils.pipeline_utils import load_config
+
     base = load_config(config)
-    dirs = {name: Path(build_cfg(base, name)['paths']['output_dir']) for name in ALL_RUNS}
+    dirs = {name: Path(build_cfg(base, name)["paths"]["output_dir"]) for name in ALL_RUNS}
     if include_priors:
         dirs.update({p.name: p for p in sorted((RESULTS_DIR / "prior_baseline").glob("prior_only_*"))})
     return {name: d for name, d in dirs.items() if any(d.glob("*_SMPL/ground_truth_*.npz"))}
 
 
 def get_device():
+    """Returns the GPU if there is one, else the CPU."""
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def results_dir(name):
+    """Output folder thesis/results/<name>, created if needed."""
     out = RESULTS_DIR / name
     out.mkdir(parents=True, exist_ok=True)
     return out
 
 
 def save_json(obj, path):
-    with open(path, 'w') as f:
+    """Writes `obj` as indented JSON with sorted keys and prints the path."""
+    with open(path, "w") as f:
         json.dump(obj, f, indent=2, sort_keys=True)
     print(f"Saved: {path}")
 
@@ -87,23 +92,25 @@ def load_gt_sequences(cfg, mode):
     mode: 'train' | 'eval' | 'test' | 'all' (all valid sequences, ignoring the split).
     """
     cfg = copy.deepcopy(cfg)
-    cfg['data']['normalize'] = cfg['data']['normalize_pose'] = cfg['data']['normalize_trans'] = False
-    cfg['model']['generation_mode'] = 'one_shot'  # full-sequence dataset, no AR windowing
+    cfg["data"]["normalize"] = cfg["data"]["normalize_pose"] = cfg["data"]["normalize_trans"] = False
+    cfg["model"]["generation_mode"] = "one_shot"  # full-sequence dataset, no AR windowing
     with contextlib.redirect_stdout(io.StringIO()):
         ds = FullSequenceSMPLDataset(cfg, mode=mode)
 
-    max_len = cfg['windowing']['max_sequence_len']
+    max_len = cfg["windowing"]["max_sequence_len"]
     seqs = []
     for key in ds.valid_keys:
         base = normalize_clip_key(key)
-        seqs.append({
-            "key": key,
-            "patient": extract_patient_id(key),
-            "pose": np.asarray(ds.pose_data[key][:max_len], dtype=np.float32),
-            "trans": np.asarray(ds.trans_data[key][:max_len], dtype=np.float32),  # absolute root positions
-            "sev": int(ds.key_to_severity.get(base, 0)),
-            "stratum": ds.key_to_stratum.get(base, "Steady_Mobile"),
-        })
+        seqs.append(
+            {
+                "key": key,
+                "patient": extract_patient_id(key),
+                "pose": np.asarray(ds.pose_data[key][:max_len], dtype=np.float32),
+                "trans": np.asarray(ds.trans_data[key][:max_len], dtype=np.float32),  # absolute root positions
+                "sev": int(ds.key_to_severity.get(base, 0)),
+                "stratum": ds.key_to_stratum.get(base, "Steady_Mobile"),
+            }
+        )
     return seqs
 
 
@@ -121,10 +128,16 @@ def load_saved_test_generations(run_dir):
         sevs = json.load(f)["key_to_severity"]
 
     gt, gen = np.load(gt_path), np.load(gen_path)
-    return [{
-        "gt_pose": gt[k], "gt_trans": gt[f"{k}_trans"], "gen_pose": gen[k], "gen_trans": gen[f"{k}_trans"],
-        "sev": int(sevs[k]),
-    } for k in sorted(sevs)]
+    return [
+        {
+            "gt_pose": gt[k],
+            "gt_trans": gt[f"{k}_trans"],
+            "gen_pose": gen[k],
+            "gen_trans": gen[f"{k}_trans"],
+            "sev": int(sevs[k]),
+        }
+        for k in sorted(sevs)
+    ]
 
 
 def match_test_metadata(saved, cfg, tol=1e-2):
@@ -155,7 +168,7 @@ def extract_features(seqs, min_travel, batch_size=64):
     device = get_device()
     out = []
     for i in range(0, len(seqs), batch_size):
-        chunk = seqs[i:i + batch_size]
+        chunk = seqs[i : i + batch_size]
         out += tracker.extract_features([s["pose"] for s in chunk], [s["trans"] for s in chunk], device)
     feats = np.stack([f for f, _ in out])
     disps = np.array([d for _, d in out])

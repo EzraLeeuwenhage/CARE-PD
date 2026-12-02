@@ -1,20 +1,22 @@
+"""Figures that compare the H36M gait features of generated and ground-truth sequences."""
+
 import matplotlib.pyplot as plt
-import seaborn as sns
-import pandas as pd
 import numpy as np
+import pandas as pd
+import seaborn as sns
 
 
 # ---------------------------------------------------------
 # COMBINED COMPARISON PLOTS
 # ---------------------------------------------------------
 def prepare_combined_dataframe(gt_data, gen_data):
-    """
-    Merges ground-truth and generated data dicts into one dataframe.
-    Iterates over the union of classes so classes with only GT or only Gen data
-    are still included in the visualization.
+    """Merges ground-truth and generated data dicts into one dataframe.
+
+    It iterates over the union of the classes, so classes that exist only in the ground truth or only in the
+    generated data are still shown.
     """
     records = []
-    
+
     # Build union of all severity classes across GT and Gen
     all_classes = set(gt_data.keys()) | set(gen_data.keys())
     all_classes.discard("overall")
@@ -60,41 +62,36 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
     """Plots individual paired distributions for GT vs Gen data."""
     features = [
         {
-            "key": "mean_step_length", 
-            "title": "Mean Step Length", 
+            "key": "mean_step_length",
+            "title": "Mean Step Length",
             "ylabel": "Length (m)",
-            "clinical_note": "Lower = Shorter Strides / Hypokinesia"
+            "clinical_note": "Lower = Shorter Strides / Hypokinesia",
         },
         {
-            "key": "max_ankle_clearance", 
-            "title": "Max Ankle Clearance", 
+            "key": "max_ankle_clearance",
+            "title": "Max Ankle Clearance",
             "ylabel": "Clearance (m)",
-            "clinical_note": "Peak Foot Lift in Swing Phase (Lower = Shuffling)"
+            "clinical_note": "Peak Foot Lift in Swing Phase (Lower = Shuffling)",
         },
         {
-            "key": "mean_active_walking_speed", 
-            "title": "Mean Active Walking Speed", 
+            "key": "mean_active_walking_speed",
+            "title": "Mean Active Walking Speed",
             "ylabel": "Speed (m/s)",
-            "clinical_note": "Locomotion Speed During Active Strides (Excludes Pauses)"
+            "clinical_note": "Locomotion Speed During Active Strides (Excludes Pauses)",
         },
         {
-            "key": "mean_global_walking_speed", 
-            "title": "Mean Global Walking Speed", 
+            "key": "mean_global_walking_speed",
+            "title": "Mean Global Walking Speed",
             "ylabel": "Speed (m/s)",
-            "clinical_note": "Full Sequence Path Speed (Includes Hesitations/Freezing)"
+            "clinical_note": "Full Sequence Path Speed (Includes Hesitations/Freezing)",
         },
+        {"key": "mean_cadence", "title": "Mean Cadence", "ylabel": "Steps / Min", "clinical_note": "Step Frequency"},
         {
-            "key": "mean_cadence", 
-            "title": "Mean Cadence", 
-            "ylabel": "Steps / Min",
-            "clinical_note": "Step Frequency"
-        },
-        {
-            "key": "mean_emos", 
-            "title": "Mean Estimated Margin of Stability (eMoS)", 
+            "key": "mean_emos",
+            "title": "Mean Estimated Margin of Stability (eMoS)",
             "ylabel": "eMoS (m)",
-            "clinical_note": "Mediolateral Dynamic Stability Margin (Lower = Less Stable)"
-        }
+            "clinical_note": "Mediolateral Dynamic Stability Margin (Lower = Less Stable)",
+        },
     ]
 
     labels = df["Class_Label"].unique()
@@ -102,56 +99,57 @@ def plot_pd_feature_comparison_plots(df, distances_df, output_dir):
     for feat_info in features:
         fig, ax = plt.subplots(figsize=(8.5, 6))
         key = feat_info["key"]
-        
+
         sns.boxplot(
-            data=df, x="Class_Label", y=key, hue="Source", 
-            ax=ax, order=labels,
+            data=df,
+            x="Class_Label",
+            y=key,
+            hue="Source",
+            ax=ax,
+            order=labels,
             palette={"Ground Truth": "cornflowerblue", "Generated": "salmon"},
-            showfliers=False
+            showfliers=False,
         )
 
-        ax.set_title(
-            f"{feat_info['title']}\n[{feat_info['clinical_note']}]", 
-            fontsize=13, fontweight='bold', pad=25
-        )
+        ax.set_title(f"{feat_info['title']}\n[{feat_info['clinical_note']}]", fontsize=13, fontweight="bold", pad=25)
         ax.set_ylabel(feat_info["ylabel"])
         ax.set_xlabel("Severity Class\n(Sample sizes: GT / Generated)", fontsize=11)
-        ax.grid(axis='y', linestyle='--', alpha=0.5)
-        
+        ax.grid(axis="y", linestyle="--", alpha=0.5)
+
         y_max = df[key].max()
         y_min = df[key].min()
         y_range = max(y_max - y_min, 1e-5)
         ax.set_ylim(y_min - (y_range * 0.05), y_max + (y_range * 0.35))
 
-        x_ticks = [l.get_text() for l in ax.get_xticklabels()]
+        x_ticks = [tick.get_text() for tick in ax.get_xticklabels()]
         for x_idx, label_text in enumerate(x_ticks):
-            sev_name = label_text.split('\n')[0]
-            
-            match = distances_df[(distances_df['Severity'] == sev_name) & (distances_df['Metric'] == key)]
+            sev_name = label_text.split("\n")[0]
+
+            match = distances_df[(distances_df["Severity"] == sev_name) & (distances_df["Metric"] == key)]
             if not match.empty:
-                ks = match.iloc[0]['KS_Stat']
-                w = match.iloc[0]['Wasserstein']
-                
+                ks = match.iloc[0]["KS_Stat"]
+                w = match.iloc[0]["Wasserstein"]
+
                 # Format with N/A when one of the distributions has 0 sequences
                 if not np.isnan(ks) and not np.isnan(w):
                     badge_text = f"K: {ks:.2f}\nW: {w:.2f}"
                 else:
                     badge_text = "K: N/A\nW: N/A"
-                
+
                 ax.text(
-                    x_idx, y_max + (y_range * 0.15), badge_text,
-                    ha='center', va='bottom', fontsize=10, fontweight='bold',
-                    bbox=dict(facecolor='#f0f2f5', edgecolor='#777777', boxstyle='round,pad=0.3', alpha=0.9)
+                    x_idx,
+                    y_max + (y_range * 0.15),
+                    badge_text,
+                    ha="center",
+                    va="bottom",
+                    fontsize=10,
+                    fontweight="bold",
+                    bbox=dict(facecolor="#f0f2f5", edgecolor="#777777", boxstyle="round,pad=0.3", alpha=0.9),
                 )
 
-        ax.legend(
-            title="Data Source", 
-            bbox_to_anchor=(1.02, 1.0), 
-            loc='upper left', 
-            borderaxespad=0
-        )
+        ax.legend(title="Data Source", bbox_to_anchor=(1.02, 1.0), loc="upper left", borderaxespad=0)
 
         plt.tight_layout()
         out_filename = output_dir / f"h36m_{key}_comparison.png"
-        plt.savefig(out_filename, dpi=300, bbox_inches='tight')
+        plt.savefig(out_filename, dpi=300, bbox_inches="tight")
         plt.close()

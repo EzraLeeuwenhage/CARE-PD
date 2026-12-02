@@ -94,7 +94,8 @@ def sensitivity(models, loader, device, seed=0):
 def training_class3_share(cfg):
     """Share of class-3 windows in the oversampled one-shot training data (what a label-3 input is weighed against)."""
     import contextlib, io
-    from thesis.src.dataloader import FullSequenceSMPLDataset, normalize_clip_key
+    from thesis.src.data_splits import normalize_clip_key
+    from thesis.src.dataloader import FullSequenceSMPLDataset
     with contextlib.redirect_stdout(io.StringIO()):
         ds = FullSequenceSMPLDataset(cfg, mode="train", normalizer=None)
     sev = [ds.key_to_severity.get(normalize_clip_key(k), 0) for k, _ in ds.window_indices]

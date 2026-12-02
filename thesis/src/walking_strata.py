@@ -1,6 +1,7 @@
-"""
-Walking strata: one rule, from GT root positions only (no prior, no normalizer). Used for the split, oversampling,
-evaluation, anchors and every analysis script.
+"""Walking strata: one rule that labels a window of walking from its root positions alone.
+
+The label needs only the ground-truth root path (no prior, no normaliser). It is used for the patient split,
+the oversampling of rare strata, the evaluation, the anchor sequences and the analysis scripts.
 
 A window is labelled on exactly the frames it covers:
   eval / test / analysis   the first 200 frames of a recording (the evaluated window)
@@ -16,7 +17,7 @@ Rules, checked in this order (first match decides), on the 0.5 s-smoothed planar
   4 variable gait    a freeze (>= 0.5 s), irregular speed (CV >= 0.25), a path >= 12% longer than the straight line,
                      or a heading change >= 25 deg after the observed frames
   5 steady walking   none of the above
-Gait termination is not a stratum (2026-11-05): almost all former cases slow down but keep walking.
+Gait termination is not a stratum: almost all former cases slow down but keep walking.
 
 Identifiers stay the label-file names of earlier runs; REPORT_NAMES gives the names used in the thesis.
 Usage (writes and checks the label file of the evaluated windows):
@@ -30,23 +31,38 @@ from pathlib import Path
 
 import numpy as np
 
+from thesis.src.paths import CANONICAL_3D_PATH, STRATA_LABELS_PATH
+
 STRATA = ["Steady_Mobile", "Gait_Initiation", "Mixed_Oscillation", "Sustained_Shuffling", "Strictly_Stationary"]
-REPORT_NAMES = {"Steady_Mobile": "steady walking", "Gait_Initiation": "gait initiation",
-                "Mixed_Oscillation": "variable gait", "Sustained_Shuffling": "shuffling",
-                "Strictly_Stationary": "stationary"}
+REPORT_NAMES = {
+    "Steady_Mobile": "steady walking",
+    "Gait_Initiation": "gait initiation",
+    "Mixed_Oscillation": "variable gait",
+    "Sustained_Shuffling": "shuffling",
+    "Strictly_Stationary": "stationary",
+}
 
 FPS = 30
-PREFIX_LEN = 15            # observed frames (0.5 s)
-SMOOTH_WINDOW = 15         # 0.5 s moving average of the planar root speed
-EVAL_LEN = 200             # evaluated window
-MIN_TRAVEL = 0.65          # m over EVAL_LEN frames: stationary evaluation track (windowing.min_z_travel)
-V_STAT = 0.131             # m/s, standing / postural sway ceiling (freeze detection)
-V_SHUFFLE_MAX = 0.620      # m/s, shuffling ceiling
-LABEL_FILE = Path("thesis/data/metadata/walking_strata_labels_200f.json")
+PREFIX_LEN = 15  # observed frames (0.5 s)
+SMOOTH_WINDOW = 15  # 0.5 s moving average of the planar root speed
+EVAL_LEN = 200  # evaluated window
+MIN_TRAVEL = 0.65  # m over EVAL_LEN frames: stationary evaluation track (windowing.min_z_travel)
+V_STAT = 0.131  # m/s, standing / postural sway ceiling (freeze detection)
+V_SHUFFLE_MAX = 0.620  # m/s, shuffling ceiling
+LABEL_FILE = Path(STRATA_LABELS_PATH)
 
 
 def smoothed_speed(trans, window=SMOOTH_WINDOW, fps=FPS):
-    """Instantaneous and edge-padded moving-average planar speed (m/s) of root positions (T, 3), y up."""
+    """Planar root speed, instantaneous and smoothed with a moving average.
+
+    Args:
+        trans: Root positions in metres, shape (T, 3), y up.
+        window: Moving-average window in frames. The ends are padded with the nearest value.
+        fps: Frame rate of the sequence.
+
+    Returns:
+        Tuple (v_inst, v_smooth) of speeds in m/s, both of length T.
+    """
     T = trans.shape[0]
     if T < 2:
         return np.zeros(T), np.zeros(T)
@@ -58,8 +74,15 @@ def smoothed_speed(trans, window=SMOOTH_WINDOW, fps=FPS):
 
 
 def heading_change_deg(trans, prefix_len=PREFIX_LEN):
-    """Angle between the planar direction of the observed frames and the net direction after them (0 when either
-    displacement is too small to define a direction)."""
+    """Angle between the walking direction in the observed frames and the direction after them.
+
+    Compares the planar displacement over the first `prefix_len` frames with the net planar displacement over
+    the rest of the window. Returns 0 when either displacement is too small to define a direction
+    (under 0.05 m and under 0.20 m respectively).
+
+    Returns:
+        Angle in degrees, between 0 and 180.
+    """
     pref = trans[prefix_len - 1, [0, 2]] - trans[0, [0, 2]]
     targ = trans[-1, [0, 2]] - trans[prefix_len - 1, [0, 2]]
     n_p, n_t = float(np.linalg.norm(pref)), float(np.linalg.norm(targ))
@@ -69,6 +92,7 @@ def heading_change_deg(trans, prefix_len=PREFIX_LEN):
 
 
 def longest_run(mask):
+    """Length of the longest run of consecutive True values in `mask`."""
     best = cur = 0
     for m in mask:
         cur = cur + 1 if m else 0
@@ -77,15 +101,30 @@ def longest_run(mask):
 
 
 def travel_threshold(n_frames, min_travel=MIN_TRAVEL):
-    """Stationary displacement limit for a window of n_frames: min_travel for the 200-frame evaluated window, the
-    same mean speed (min_travel / 200 frames) for shorter training windows. Evaluated windows shorter than 200 frames
-    use min_travel itself, like the stationary evaluation track."""
+    """Stationary displacement limit (m) for a window of `n_frames`.
+
+    The 200-frame evaluated window uses `min_travel`. Shorter training windows keep the same mean speed, so the
+    limit shrinks in proportion to their length. Evaluated windows shorter than 200 frames are not scaled
+    (see classify_eval_window), like the stationary evaluation track.
+    """
     return min_travel * min(1.0, n_frames / EVAL_LEN)
 
 
 def classify(trans, min_travel=MIN_TRAVEL, prefix_len=PREFIX_LEN):
-    """Stratum of one window from its root positions (T, 3) in metres, y up. Returns (stratum, stats).
-    min_travel: displacement below which the window is stationary (see travel_threshold)."""
+    """Assigns one window to a walking stratum.
+
+    The rules and thresholds are listed in the module docstring; the first rule that matches decides.
+
+    Args:
+        trans: Root positions of the window in metres, shape (T, 3), y up.
+        min_travel: Planar displacement (m) below which the window is stationary (see travel_threshold).
+        prefix_len: Number of observed frames at the start of the window.
+
+    Returns:
+        Tuple (stratum, stats). `stratum` is one of STRATA. `stats` holds the measures behind the decision:
+        frames, net_disp, mean_v, prefix_v, early_v, delta_v_init, slope, cv_v, tortuosity, mid_freeze_run
+        and heading_dev_deg.
+    """
     trans = np.asarray(trans, dtype=np.float64)
     T = trans.shape[0]
     v_inst, v = smoothed_speed(trans, window=min(SMOOTH_WINDOW, max(3, T // 3)))
@@ -105,9 +144,19 @@ def classify(trans, min_travel=MIN_TRAVEL, prefix_len=PREFIX_LEN):
     mid = v[w_edge:-w_edge] if T > 2 * w_edge else np.array([])
     freeze_run = longest_run(mid < max(V_STAT * 1.5, 0.45 * mean_v)) if len(mid) else 0
     heading = heading_change_deg(trans, prefix_len) if T > prefix_len else 0.0
-    stats = {"frames": T, "net_disp": net_disp, "mean_v": mean_v, "prefix_v": prefix_v, "early_v": early_v,
-             "delta_v_init": peak_v - prefix_v, "slope": slope, "cv_v": cv_v, "tortuosity": tortuosity,
-             "mid_freeze_run": freeze_run, "heading_dev_deg": heading}
+    stats = {
+        "frames": T,
+        "net_disp": net_disp,
+        "mean_v": mean_v,
+        "prefix_v": prefix_v,
+        "early_v": early_v,
+        "delta_v_init": peak_v - prefix_v,
+        "slope": slope,
+        "cv_v": cv_v,
+        "tortuosity": tortuosity,
+        "mid_freeze_run": freeze_run,
+        "heading_dev_deg": heading,
+    }
 
     if net_disp < min_travel:
         return "Strictly_Stationary", stats
@@ -138,9 +187,10 @@ def label_recordings(trans_by_key, min_travel=MIN_TRAVEL):
     return {k: classify_eval_window(t, min_travel) for k, t in trans_by_key.items()}
 
 
-def load_root_positions(npz_path="thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"):
+def load_root_positions(npz_path=CANONICAL_3D_PATH):
     """{base key: canonical root positions (T, 3)} of every PD-GaM recording, as the dataloader reads them."""
-    from thesis.src.dataloader import normalize_clip_key
+    from thesis.src.data_splits import normalize_clip_key
+
     data = np.load(npz_path, allow_pickle=True)
     out = {}
     for k in data.files:
@@ -153,15 +203,20 @@ def load_root_positions(npz_path="thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_
 
 def check_label_file(key_to_stratum, trans_by_key, min_travel=MIN_TRAVEL):
     """Raise when a label file disagrees with the rule on any recording it shares with trans_by_key."""
-    bad = [(k, key_to_stratum[k], classify_eval_window(t, min_travel))
-           for k, t in trans_by_key.items() if k in key_to_stratum
-           and key_to_stratum[k] != classify_eval_window(t, min_travel)]
+    bad = [
+        (k, key_to_stratum[k], classify_eval_window(t, min_travel))
+        for k, t in trans_by_key.items()
+        if k in key_to_stratum and key_to_stratum[k] != classify_eval_window(t, min_travel)
+    ]
     if bad:
-        raise RuntimeError(f"Walking strata label file disagrees with the rule on {len(bad)} recordings, e.g. {bad[:3]}."
-                           f" Rerun: python -m thesis.src.walking_strata")
+        raise RuntimeError(
+            f"Walking strata label file disagrees with the rule on {len(bad)} recordings, e.g. {bad[:3]}."
+            f" Rerun: python -m thesis.src.walking_strata"
+        )
 
 
 def main():
+    """Writes the label file of the evaluated windows, or with --check only verifies it."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--min_travel", type=float, default=MIN_TRAVEL)

@@ -25,7 +25,7 @@ def main():
     angles, dist, dev = [], [], []
     for s in seqs:
         pose = np.asarray(s["pose"], dtype=np.float64)[:200].reshape(-1, 24, 3)
-        angles.append(np.linalg.norm(pose, axis=2))                          # (T, 24) rotation angle per joint
+        angles.append(np.linalg.norm(pose, axis=2))  # (T, 24) rotation angle per joint
         w1 = pose[P:].reshape(-1, 3)
         w0 = np.repeat(pose[P - 1][None], len(pose) - P, axis=0).reshape(-1, 3)
         r0, r1 = R.from_rotvec(w0), R.from_rotvec(w1)
@@ -40,11 +40,15 @@ def main():
     d, e = np.degrees(np.concatenate(dist)), np.degrees(np.concatenate(dev))
     print(f"{len(seqs)} training sequences, {len(d)} joint-frame pairs")
     for name, x in (("body joints", body), ("root", root)):
-        print(f"rotation angle, {name:11s}: median {np.median(x):6.1f}  p99 {np.percentile(x, 99):6.1f}  "
-              f"p99.9 {np.percentile(x, 99.9):6.1f}  share > 150 deg {(x > 150).mean():.4%}")
+        print(
+            f"rotation angle, {name:11s}: median {np.median(x):6.1f}  p99 {np.percentile(x, 99):6.1f}  "
+            f"p99.9 {np.percentile(x, 99.9):6.1f}  share > 150 deg {(x > 150).mean():.4%}"
+        )
     print(f"start -> target angle      : median {np.median(d):6.1f}  p99 {np.percentile(d, 99):6.1f}")
-    print(f"straight vs geodesic (mid) : median {np.median(e):8.4f}  p95 {np.percentile(e, 95):6.3f}  "
-          f"p99 {np.percentile(e, 99):6.3f}")
+    print(
+        f"straight vs geodesic (mid) : median {np.median(e):8.4f}  p95 {np.percentile(e, 95):6.3f}  "
+        f"p99 {np.percentile(e, 99):6.3f}"
+    )
 
 
 if __name__ == "__main__":

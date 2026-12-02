@@ -1,9 +1,18 @@
+"""Prior samples x_0 for flow matching, built from the observed prefix frames of a walk.
+
+The flow starts from noise around what the prefix suggests, not from standard normal noise. The pose prior
+holds the last observed pose with noise. The root prior continues the prefix: `generate_motion_prior` and
+`generate_normalized_motion_prior` extrapolate it (the standard prior), `generate_adaptive_motion_prior`
+continues the terminal velocity with a damped acceleration trend and scales the noise with the prefix variance
+(the adaptive prior). `generate_label_prior` draws a uniform random class for the joint model.
+"""
+
 import torch
 
 
 def generate_pose_prior(prefix_pose, num_frames, prior_noise_scale=1.0, generator=None, normalize_pose=False):
     """Generates x_0 for joint rotations.
-    
+
     Joint angles are bounded anatomical postures, not unbounded random walks.
     Whether normalized or unnormalized, pose noise is stationary (i.i.d. around prefix_pose[:, -1:])
     and NEVER cumsummed across time to prevent catastrophic multi-rotation spinning.
@@ -22,19 +31,21 @@ def generate_pose_prior(prefix_pose, num_frames, prior_noise_scale=1.0, generato
         pose_vel = prefix_pose[:, 1:, :, :] - prefix_pose[:, :-1, :, :]
         local_pose_std = torch.clamp(pose_vel.std(dim=1, keepdim=True), min=0.01, max=0.35)
 
-    pose_noise = torch.randn(batch_size, num_frames, num_joints, pose_dim, device=device, dtype=dtype, generator=generator)
+    pose_noise = torch.randn(
+        batch_size, num_frames, num_joints, pose_dim, device=device, dtype=dtype, generator=generator
+    )
     pose_0 = prefix_pose[:, -1:, :, :] + (prior_noise_scale * local_pose_std * pose_noise)
     return pose_0
 
 
 def generate_trans_prior(
-    prefix_trans, 
-    num_frames, 
-    prior_noise_scale=1.0, 
-    generator=None, 
-    use_cumsum=False, 
+    prefix_trans,
+    num_frames,
+    prior_noise_scale=1.0,
+    generator=None,
+    use_cumsum=False,
     normalize_trans=True,
-    root_representation="velocity"
+    root_representation="velocity",
 ):
     """Generates x_0 for root translation / velocity."""
     device = prefix_trans.device
@@ -71,31 +82,49 @@ def generate_trans_prior(
 
 
 def generate_motion_prior(
-    prefix_pose, 
-    prefix_trans, 
-    num_frames, 
-    prior_noise_scale=1.0, 
-    generator=None, 
+    prefix_pose,
+    prefix_trans,
+    num_frames,
+    prior_noise_scale=1.0,
+    generator=None,
     use_cumsum=False,
-    root_representation="velocity"
+    root_representation="velocity",
 ):
     """Generates x_0 in physical coordinate space.
-    
+
     Translation uses momentum or drift + noise.
     Pose uses bounded stationary noise around last prefix frame (never cumsum).
     """
-    pose_0 = generate_pose_prior(prefix_pose, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, normalize_pose=False)
-    trans_0 = generate_trans_prior(
-        prefix_trans, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, 
-        use_cumsum=use_cumsum, normalize_trans=False, root_representation=root_representation
+    pose_0 = generate_pose_prior(
+        prefix_pose, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, normalize_pose=False
     )
-    return {'pose': pose_0, 'trans': trans_0}
+    trans_0 = generate_trans_prior(
+        prefix_trans,
+        num_frames,
+        prior_noise_scale=prior_noise_scale,
+        generator=generator,
+        use_cumsum=use_cumsum,
+        normalize_trans=False,
+        root_representation=root_representation,
+    )
+    return {"pose": pose_0, "trans": trans_0}
 
 
-def generate_normalized_motion_prior(prefix_norm_pose, prefix_norm_vel, num_frames, prior_noise_scale=1.0, generator=None):
+def generate_normalized_motion_prior(
+    prefix_norm_pose, prefix_norm_vel, num_frames, prior_noise_scale=1.0, generator=None
+):
     """Generates x_0 in normalized feature space using clamped prefix variance."""
-    pose_0 = generate_pose_prior(prefix_norm_pose, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, normalize_pose=True)
-    vel_0 = generate_trans_prior(prefix_norm_vel, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, use_cumsum=False, normalize_trans=True)
+    pose_0 = generate_pose_prior(
+        prefix_norm_pose, num_frames, prior_noise_scale=prior_noise_scale, generator=generator, normalize_pose=True
+    )
+    vel_0 = generate_trans_prior(
+        prefix_norm_vel,
+        num_frames,
+        prior_noise_scale=prior_noise_scale,
+        generator=generator,
+        use_cumsum=False,
+        normalize_trans=True,
+    )
     return {"pose": pose_0, "trans": vel_0}
 
 
@@ -105,18 +134,20 @@ def generate_label_prior(batch_size, num_classes, device, generator=None):
 
 
 def generate_adaptive_motion_prior(
-    prefix_pose, 
-    prefix_trans, 
-    num_frames, 
-    prior_noise_scale=1.0, 
-    generator=None, 
-    normalize_pose=False, 
+    prefix_pose,
+    prefix_trans,
+    num_frames,
+    prior_noise_scale=1.0,
+    generator=None,
+    normalize_pose=False,
     normalize_trans=True,
     root_representation="velocity",
-    use_cumsum=False
+    use_cumsum=False,
 ):
-    """Generates x_0 using terminal velocity, exponentially damped acceleration trend,
-    and adaptive variance scaling, supporting decoupled pose/trans normalization.
+    """Generates x_0 from the terminal velocity of the prefix, with a damped acceleration trend.
+
+    The noise scale follows the (clamped) variance of the prefix. Pose and root translation can be normalised
+    separately.
     """
     device = prefix_trans.device
     dtype = prefix_trans.dtype
@@ -130,7 +161,9 @@ def generate_adaptive_motion_prior(
         pose_vel = prefix_pose[:, 1:, :, :] - prefix_pose[:, :-1, :, :]
         local_pose_std = torch.clamp(pose_vel.std(dim=1, keepdim=True), min=0.01, max=0.35)
 
-    pose_noise = torch.randn(batch_size, num_frames, num_joints, pose_dim, device=device, dtype=dtype, generator=generator)
+    pose_noise = torch.randn(
+        batch_size, num_frames, num_joints, pose_dim, device=device, dtype=dtype, generator=generator
+    )
     pose_0 = prefix_pose[:, -1:, :, :] + (prior_noise_scale * local_pose_std * pose_noise)
 
     # 2. Translation prior: terminal velocity & exponentially damped acceleration trend
@@ -155,13 +188,13 @@ def generate_adaptive_motion_prior(
         trans_0 = vel_base + (prior_noise_scale * local_vel_std * vel_noise)
     else:
         trans_0 = generate_trans_prior(
-            prefix_trans, num_frames, prior_noise_scale=prior_noise_scale,
-            generator=generator, use_cumsum=use_cumsum, normalize_trans=False, root_representation="absolute"
+            prefix_trans,
+            num_frames,
+            prior_noise_scale=prior_noise_scale,
+            generator=generator,
+            use_cumsum=use_cumsum,
+            normalize_trans=False,
+            root_representation="absolute",
         )
 
     return {"pose": pose_0, "trans": trans_0}
-
-
-# Backward-compatible alias
-test_new_prior = generate_adaptive_motion_prior
-generate_trend_motion_prior = generate_adaptive_motion_prior

@@ -18,7 +18,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from thesis.experiments.analysis.dataset_overview import DISPLAY
+from thesis.src.walking_strata import REPORT_NAMES as DISPLAY
 from thesis.experiments.analysis.paradigm_detail import plot_features, window_stratum
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, load_saved_test_generations, repo_path, \
     results_dir

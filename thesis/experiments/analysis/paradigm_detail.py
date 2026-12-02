@@ -28,7 +28,9 @@ import pandas as pd
 import seaborn as sns
 from scipy.stats import spearmanr
 
-from thesis.experiments.analysis.dataset_overview import DISPLAY, build_table
+from thesis.experiments.analysis.gait_data import FPS, PREFIX, smoothed_speed
+from thesis.src.walking_strata import REPORT_NAMES as DISPLAY
+from thesis.experiments.analysis.dataset_overview import build_table
 from thesis.experiments.common import (DEFAULT_CONFIG, load_protocol_config, load_saved_test_generations, repo_path,
                                        results_dir)
 from thesis.experiments.main_runs.main_runs_stats import RUNS
@@ -37,7 +39,7 @@ from thesis.src.dataloader import load_cached_raw_data
 from thesis.src.utils.selection_metrics import FEATURES
 from thesis.src.utils.visualization_utils import extract_joint_euler_1d
 
-FPS, PREFIX, WINDOW, BIN = 30, 15, 60, 30
+WINDOW, BIN = 60, 30
 DIRS = {"one-shot": "Main-cond_oneshot", "AR": "Main-cond_ar"}
 COLORS = {"GT": "#898781", "one-shot": "#2a78d6", "AR": "#eb6834"}
 BOX_FEATURES = {  # feature: y-axis label
@@ -48,11 +50,6 @@ BOX_FEATURES = {  # feature: y-axis label
 }
 STILL_SPEED, WALK_SPEED = 0.131, 0.45
 GRID, SURFACE = "#e1e0d9", "#fcfcfb"
-
-
-def smoothed_speed(trans):
-    v = np.linalg.norm(np.diff(trans[:, [0, 2]], axis=0), axis=1) * FPS
-    return np.convolve(v, np.ones(15) / 15, mode="same")
 
 
 def local_joint_speed(pose_joints):

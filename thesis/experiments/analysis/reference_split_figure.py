@@ -13,13 +13,13 @@ Usage:  python -m thesis.experiments.analysis.reference_split_figure
 import matplotlib.pyplot as plt
 import numpy as np
 
+from thesis.experiments.analysis.plot_style import INK, INK2, MUTED, SURFACE
 from thesis.experiments.analysis.reference_levels import load, nw1
 from thesis.experiments.baselines.gt_noise_floor import sequence_splits, split_w1
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 CLS, N_SPLITS, SHOWN = 1, 100, 3
 PATIENT_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#e87ba4", "#8a63d2", "#c9a227"]
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 
 
 class Comparator:
@@ -39,7 +39,7 @@ def main():
     cfg = load_protocol_config(DEFAULT_CONFIG)
     mt = cfg["windowing"]["min_z_travel"]
     sevs, patients, gt, disp, _ = load(cfg, mt)
-    rng = np.random.default_rng(0)                                     # as in reference_levels.py
+    rng = np.random.default_rng(0)  # as in reference_levels.py
     splits = list(sequence_splits(sevs, N_SPLITS, rng))
     values = [split_w1(gt, disp, sevs, a, b, Comparator, mt)[0][CLS] for a, b in splits]
     print(f"class {CLS}: first splits {np.round(values[:SHOWN], 3)}, mean over {N_SPLITS} = {np.mean(values):.3f}")
@@ -48,7 +48,7 @@ def main():
     pats = sorted(set(patients[mob]))
     color = {p: PATIENT_COLORS[i % len(PATIENT_COLORS)] for i, p in enumerate(pats)}
     order = np.flatnonzero(mob)
-    order = order[np.argsort(patients[order], kind="stable")]           # grouped by patient in the full set
+    order = order[np.argsort(patients[order], kind="stable")]  # grouped by patient in the full set
 
     fig, ax = plt.subplots(figsize=(6.3, 3.1), facecolor=SURFACE)
     ax.set_xlim(0, 10.2)
@@ -73,7 +73,9 @@ def main():
         dots(ax, 4.6, y - 0.12, [color[patients[i]] for i in b], cols=10, step=0.13, s=9)
         ax.text(3.45, y - 0.85, "half A", fontsize=6.5, color=MUTED, ha="center")
         ax.text(5.15, y - 0.85, "half B", fontsize=6.5, color=MUTED, ha="center")
-        ax.annotate("", xy=(6.75, y - 0.35), xytext=(6.05, y - 0.35), arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.8))
+        ax.annotate(
+            "", xy=(6.75, y - 0.35), xytext=(6.05, y - 0.35), arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.8)
+        )
         ax.text(6.85, y - 0.35, f"$d$ = {values[k]:.3f}", fontsize=8, color=INK, va="center")
     ax.text(4.25, 0.55, "$\\vdots$", fontsize=11, color=INK2, ha="center")
     ax.text(4.25, 0.05, f"split {N_SPLITS}", fontsize=7, color=INK2, ha="center")
@@ -81,8 +83,15 @@ def main():
 
     # the mean
     ax.annotate("", xy=(8.55, 2.6), xytext=(7.9, 2.6), arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.8))
-    ax.text(8.65, 2.6, f"mean over\n{N_SPLITS} splits\n= {np.mean(values):.3f}", fontsize=8, color="#eb6834",
-            va="center", fontweight="bold")
+    ax.text(
+        8.65,
+        2.6,
+        f"mean over\n{N_SPLITS} splits\n= {np.mean(values):.3f}",
+        fontsize=8,
+        color="#eb6834",
+        va="center",
+        fontweight="bold",
+    )
 
     fig.tight_layout(pad=0.2)
     out = results_dir("reference_levels") / "test_to_test_schematic.png"

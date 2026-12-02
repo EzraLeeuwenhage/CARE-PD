@@ -3,7 +3,7 @@ Prefix-Anchored Walking Strata Classifier, Purity Auditor & Prior Comparison Ana
 
 Evaluates and compares:
 1. Old Prior: Constant-momentum extrapolation (generate_normalized_motion_prior)
-2. New Prior: Terminal velocity + damped acceleration (test_new_prior)
+2. New Prior: Terminal velocity + damped acceleration (generate_adaptive_motion_prior)
 Under split normalization (normalize_pose vs normalize_trans) across 60f or 200f horizons.
 """
 
@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-from collections import Counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -21,21 +20,24 @@ import pandas as pd
 import seaborn as sns
 import torch
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, normalize_clip_key
-from thesis.src.generate_prior import generate_normalized_motion_prior, test_new_prior
+from thesis.src.data_splits import normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
+from thesis.src.generate_prior import generate_adaptive_motion_prior, generate_normalized_motion_prior
 from thesis.src.utils.pipeline_utils import load_config
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"
 DATA_PATH = Path("thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz")
 
-V_STAT = 0.131         # Standing / postural sway ceiling (m/s)
+V_STAT = 0.131  # Standing / postural sway ceiling (m/s)
 V_SHUFFLE_MAX = 0.620  # Hypokinetic / cautious shuffling ceiling (m/s)
-PREFIX_LEN = 15        # Conditioning prefix frames (0.5s at 30 FPS)
+PREFIX_LEN = 15  # Conditioning prefix frames (0.5s at 30 FPS)
 FPS = 30
-SMOOTH_WINDOW = 15     # 0.5s smoothing window
+SMOOTH_WINDOW = 15  # 0.5s smoothing window
 
 
-def get_edge_padded_smoothed_velocity(trans: np.ndarray, window_size: int = 15, fps: int = 30) -> tuple[np.ndarray, np.ndarray]:
+def get_edge_padded_smoothed_velocity(
+    trans: np.ndarray, window_size: int = 15, fps: int = 30
+) -> tuple[np.ndarray, np.ndarray]:
     """Computes instantaneous and edge-padded moving-average planar speed."""
     T = trans.shape[0]
     if T < 2:
@@ -103,15 +105,13 @@ def compute_prefix_prior_divergence(
     # 3. Sample Old Prior (Constant Momentum + Clamped Noise)
     gen_old = torch.Generator().manual_seed(seed)
     priors_old = generate_normalized_motion_prior(
-        prefix_p_t, prefix_v_t, num_frames=target_frames,
-        prior_noise_scale=prior_noise_scale, generator=gen_old
+        prefix_p_t, prefix_v_t, num_frames=target_frames, prior_noise_scale=prior_noise_scale, generator=gen_old
     )
 
     # 4. Sample New Prior (Terminal Velocity + Damped Acceleration + Adaptive Noise Floor)
     gen_new = torch.Generator().manual_seed(seed)
-    priors_new = test_new_prior(
-        prefix_p_t, prefix_v_t, num_frames=target_frames,
-        prior_noise_scale=prior_noise_scale, generator=gen_new
+    priors_new = generate_adaptive_motion_prior(
+        prefix_p_t, prefix_v_t, num_frames=target_frames, prior_noise_scale=prior_noise_scale, generator=gen_new
     )
 
     full_vel_old = torch.cat([prefix_v_t, priors_old["trans"]], dim=1)
@@ -157,8 +157,8 @@ def compute_prefix_prior_divergence(
         "endpoint_error_m_old": end_err_old,
         "prior_trans_mse_new": mse_new,
         "endpoint_error_m_new": end_err_new,
-        "prior_trans_mse": mse_new,        # Backward compatibility
-        "endpoint_error_m": end_err_new,   # Backward compatibility
+        "prior_trans_mse": mse_new,  # Backward compatibility
+        "endpoint_error_m": end_err_new,  # Backward compatibility
         "heading_dev_deg": heading_deg,
     }
 
@@ -188,11 +188,17 @@ def classify_sequence_slice(
     """Classifies a trajectory slice into one of 6 strata using prefix-vs-target kinematics.
     skip_termination: drop rule 4, so a slice that would be gait termination falls through to the later rules."""
     T = trans_slice.shape[0]
-    v_inst, v_smooth = get_edge_padded_smoothed_velocity(trans_slice, window_size=min(SMOOTH_WINDOW, max(3, T // 3)), fps=FPS)
+    v_inst, v_smooth = get_edge_padded_smoothed_velocity(
+        trans_slice, window_size=min(SMOOTH_WINDOW, max(3, T // 3)), fps=FPS
+    )
     prior_metrics = compute_prefix_prior_divergence(
-        pose_slice, trans_slice, normalizer,
-        normalize_pose=normalize_pose, normalize_trans=normalize_trans,
-        prefix_len=prefix_len, prior_noise_scale=prior_noise_scale
+        pose_slice,
+        trans_slice,
+        normalizer,
+        normalize_pose=normalize_pose,
+        normalize_trans=normalize_trans,
+        prefix_len=prefix_len,
+        prior_noise_scale=prior_noise_scale,
     )
 
     path_len = float(np.sum(v_inst) / FPS)
@@ -246,16 +252,18 @@ def classify_sequence_slice(
         return "Sustained_Shuffling", stats
 
     # 3. Gait Initiation
-    is_slow_start = (prefix_v < 0.45 or early_v < 0.45)
+    is_slow_start = prefix_v < 0.45 or early_v < 0.45
     has_strong_surge = (peak_target_v - prefix_v >= 0.45) or (peak_target_v - early_v >= 0.40)
-    is_ramping_walk = (prefix_v < 0.85 and (peak_target_v - prefix_v >= 0.55) and slope >= 0.14)
+    is_ramping_walk = prefix_v < 0.85 and (peak_target_v - prefix_v >= 0.55) and slope >= 0.14
     if (is_slow_start and has_strong_surge and peak_target_v >= 0.45) or is_ramping_walk:
         return "Gait_Initiation", stats
 
     # 4. Gait Termination
     entry_ref_v = max(prefix_v, early_v)
-    stops_at_end = (entry_ref_v >= 0.40 and tail_v < 0.35)
-    strong_decel = (entry_ref_v >= 0.65 and (entry_ref_v - tail_v >= 0.50) and slope <= -0.12 and tail_v < 0.65 * entry_ref_v)
+    stops_at_end = entry_ref_v >= 0.40 and tail_v < 0.35
+    strong_decel = (
+        entry_ref_v >= 0.65 and (entry_ref_v - tail_v >= 0.50) and slope <= -0.12 and tail_v < 0.65 * entry_ref_v
+    )
     if not skip_termination and (stops_at_end or strong_decel):
         return "Gait_Termination", stats
 
@@ -305,7 +313,9 @@ def plot_audit_dashboard(df: pd.DataFrame, out_path: Path, max_len: int = 200):
     for b in bars:
         h = b.get_height()
         pct = (h / len(df)) * 100
-        axes[0, 0].text(b.get_x() + b.get_width() / 2, h + 12, f"{int(h)}\n({pct:.1f}%)", ha="center", fontsize=9, fontweight="bold")
+        axes[0, 0].text(
+            b.get_x() + b.get_width() / 2, h + 12, f"{int(h)}\n({pct:.1f}%)", ha="center", fontsize=9, fontweight="bold"
+        )
     axes[0, 0].set_ylim(0, max(vals) * 1.18)
 
     # Panel 2: Grouped Comparison of Old Prior vs New Prior MSE
@@ -319,9 +329,15 @@ def plot_audit_dashboard(df: pd.DataFrame, out_path: Path, max_len: int = 200):
     plot_df = pd.DataFrame(plot_data)
 
     sns.boxplot(
-        data=plot_df, x="stratum", y="mse", hue="Prior",
-        order=strata_order, palette={"Old Prior": "#9e9e9e", "New Prior": "#4e79a7"},
-        ax=axes[0, 1], showfliers=False, width=0.6
+        data=plot_df,
+        x="stratum",
+        y="mse",
+        hue="Prior",
+        order=strata_order,
+        palette={"Old Prior": "#9e9e9e", "New Prior": "#4e79a7"},
+        ax=axes[0, 1],
+        showfliers=False,
+        width=0.6,
     )
     axes[0, 1].set_yscale("log")
     axes[0, 1].set_title(f"Prior MSE Comparison: Old vs. New ({max_len}f) [Log Scale]", fontsize=12, fontweight="bold")
@@ -335,7 +351,9 @@ def plot_audit_dashboard(df: pd.DataFrame, out_path: Path, max_len: int = 200):
         sub = df[df["stratum"] == s]
         alpha = 0.25 if s == "Steady_Mobile" else 0.85
         size = 20 if s == "Steady_Mobile" else 45
-        axes[1, 0].scatter(sub["prefix_v"], sub["mean_v"], label=f"{s} ({len(sub)})", color=palette[s], alpha=alpha, s=size)
+        axes[1, 0].scatter(
+            sub["prefix_v"], sub["mean_v"], label=f"{s} ({len(sub)})", color=palette[s], alpha=alpha, s=size
+        )
     axes[1, 0].plot([0, 2.0], [0, 2.0], "k--", alpha=0.5, label="v_prefix == v_mean")
     axes[1, 0].set_title("Prefix Speed (15f) vs. Sequence Mean Speed", fontsize=12, fontweight="bold")
     axes[1, 0].set_xlabel("15-Frame Prefix Speed (m/s)")
@@ -418,9 +436,13 @@ def main():
             tail_pose = raw_pose[-max_len:]
             tail_trans = raw_trans[-max_len:]
             tail_mode, tail_stats = classify_sequence_slice(
-                tail_pose, tail_trans, normalizer,
-                normalize_pose=normalize_pose, normalize_trans=normalize_trans,
-                prefix_len=PREFIX_LEN, prior_noise_scale=prior_noise_scale
+                tail_pose,
+                tail_trans,
+                normalizer,
+                normalize_pose=normalize_pose,
+                normalize_trans=normalize_trans,
+                prefix_len=PREFIX_LEN,
+                prior_noise_scale=prior_noise_scale,
             )
             if tail_mode == "Gait_Termination":
                 chosen_mode, chosen_stats = tail_mode, tail_stats
@@ -429,18 +451,24 @@ def main():
             entry_pose = raw_pose[:max_len]
             entry_trans = raw_trans[:max_len]
             chosen_mode, chosen_stats = classify_sequence_slice(
-                entry_pose, entry_trans, normalizer,
-                normalize_pose=normalize_pose, normalize_trans=normalize_trans,
-                prefix_len=PREFIX_LEN, prior_noise_scale=prior_noise_scale
+                entry_pose,
+                entry_trans,
+                normalizer,
+                normalize_pose=normalize_pose,
+                normalize_trans=normalize_trans,
+                prefix_len=PREFIX_LEN,
+                prior_noise_scale=prior_noise_scale,
             )
 
         strata_map[base_key] = chosen_mode
-        records.append({
-            "key": base_key,
-            "stratum": chosen_mode,
-            "severity": sev,
-            **chosen_stats,
-        })
+        records.append(
+            {
+                "key": base_key,
+                "stratum": chosen_mode,
+                "severity": sev,
+                **chosen_stats,
+            }
+        )
 
     df = pd.DataFrame(records)
 
@@ -453,7 +481,7 @@ def main():
     # -------------------------------------------------------------
     print("\n" + "=" * 128)
     print(f"WALKING STRATA PURITY & PRIOR COMPARISON REPORT ({max_len}f Slices, Prefix={PREFIX_LEN}f)")
-    print("Comparing: Old Prior (generate_normalized_motion_prior) vs. New Prior (test_new_prior)")
+    print("Comparing: Old Prior (generate_normalized_motion_prior) vs. New Prior (generate_adaptive_motion_prior)")
     print(f"Normalization Config: normalize_pose={normalize_pose}, normalize_trans={normalize_trans}")
     print("=" * 128)
     hdr = (
@@ -514,8 +542,14 @@ def main():
     overall_end_change = overall_new_end - overall_old_end
 
     print(f"\nOVERALL PRIOR DIVERGENCE COMPARISON ({max_len}f Horizon):")
-    print(f"  * Median Prior Translation MSE : {overall_old_mse:.4f} m²  -->  {overall_new_mse:.4f} m² ({overall_mse_change:+.1f}%)")
-    print(f"  * Median Endpoint Error         : {overall_old_end:.2f} m   -->  {overall_new_end:.2f} m  ({overall_end_change:+.2f} m)")
+    print(
+        f"  * Median Prior Translation MSE : {overall_old_mse:.4f} m²  -->  {overall_new_mse:.4f} m² "
+        f"({overall_mse_change:+.1f}%)"
+    )
+    print(
+        f"  * Median Endpoint Error         : {overall_old_end:.2f} m   -->  {overall_new_end:.2f} m  "
+        f"({overall_end_change:+.2f} m)"
+    )
 
     print(f"\nUpdated strata labels saved to: {out_json.resolve()}")
     plot_audit_dashboard(df, out_plot, max_len=max_len)

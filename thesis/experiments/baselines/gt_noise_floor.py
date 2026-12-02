@@ -1,14 +1,13 @@
-"""
-0a, item 1: GT-vs-GT noise floor for the normalized W1 selection metric.
+"""Noise floor of the normalised W1 selection metric: ground truth against ground truth.
 
-Generated test sequences are compared with GT of the same patients (one prefix-conditioned sample per GT
+Generated test sequences are compared with the GT of the same patients (one prefix-conditioned sample per GT
 sequence), so the primary floor compares two disjoint random halves of the GT sequences of the same set
 (sequence level, split within each class; same procedure as the class-3 energy floor). A patient-level
-variant (disjoint patient groups) is reported as context: it adds between-patient variability.
-Each half holds ~n/2 sequences, so the floor is slightly conservative (larger than at full n).
+variant (disjoint patient groups) is reported as context: it adds the variability between patients.
+Each half holds about n/2 sequences, so the floor is slightly conservative (larger than at full n).
 
-Output: thesis/results/gt_noise_floor/noise_floor_<mode>.json (+ per-class and per-feature CSVs).
-The JSON "summary" uses the same keys as the run metrics (test_dist/...) for aggregate_ablations.py.
+Output: thesis/results/gt_noise_floor/noise_floor_<mode>.json (and per-class and per-feature CSVs).
+The "summary" in the JSON uses the same keys as the run metrics (test_dist/...).
 
 Usage: python -m thesis.experiments.baselines.gt_noise_floor [--config PATH] [--mode test] [--splits 100]
 """
@@ -20,7 +19,12 @@ import numpy as np
 import pandas as pd
 
 from thesis.experiments.common import (
-    DEFAULT_CONFIG, extract_features, load_gt_sequences, load_protocol_config, results_dir, save_json,
+    DEFAULT_CONFIG,
+    extract_features,
+    load_gt_sequences,
+    load_protocol_config,
+    results_dir,
+    save_json,
 )
 from thesis.src.utils.selection_metrics import FEATURES, STATIONARY_IDX
 
@@ -38,8 +42,10 @@ def split_w1(feats, disps, sevs, idx_a, idx_b, comparator, min_travel):
             continue
         vals = []
         for j, name in enumerate(FEATURES):
-            w = 0.5 * (comparator.compute_standardized_wasserstein(feats[a, j], feats[b, j])
-                       + comparator.compute_standardized_wasserstein(feats[b, j], feats[a, j]))
+            w = 0.5 * (
+                comparator.compute_standardized_wasserstein(feats[a, j], feats[b, j])
+                + comparator.compute_standardized_wasserstein(feats[b, j], feats[a, j])
+            )
             if np.isfinite(w):
                 vals.append(w)
                 per_feat[(c, name)] = w
@@ -54,8 +60,8 @@ def sequence_splits(sevs, n_splits, rng):
         a, b = [], []
         for c in np.unique(sevs):
             idx = rng.permutation(np.flatnonzero(sevs == c))
-            a.append(idx[:len(idx) // 2])
-            b.append(idx[len(idx) // 2:])
+            a.append(idx[: len(idx) // 2])
+            b.append(idx[len(idx) // 2 :])
         yield np.concatenate(a), np.concatenate(b)
 
 
@@ -75,22 +81,41 @@ def summarize(results):
     for c in W1_CLASSES:
         vals = [pc[c] for pc, _ in results if c in pc]
         if vals:
-            class_rows.append({"class": c, "mean": np.mean(vals), "std": np.std(vals), "min": np.min(vals),
-                               "max": np.max(vals), "n_splits": len(vals)})
+            class_rows.append(
+                {
+                    "class": c,
+                    "mean": np.mean(vals),
+                    "std": np.std(vals),
+                    "min": np.min(vals),
+                    "max": np.max(vals),
+                    "n_splits": len(vals),
+                }
+            )
     # Macro only over splits where every class is available, so it matches the generated-vs-GT macro
     macros = [np.mean([pc[c] for c in W1_CLASSES]) for pc, _ in results if all(c in pc for c in W1_CLASSES)]
     if macros:
-        class_rows.append({"class": "macro", "mean": np.mean(macros), "std": np.std(macros),
-                           "min": np.min(macros), "max": np.max(macros), "n_splits": len(macros)})
+        class_rows.append(
+            {
+                "class": "macro",
+                "mean": np.mean(macros),
+                "std": np.std(macros),
+                "min": np.min(macros),
+                "max": np.max(macros),
+                "n_splits": len(macros),
+            }
+        )
     for _, pf in results:
         for key, w in pf.items():
             feat_vals.setdefault(key, []).append(w)
-    feat_rows = [{"class": c, "feature": f, "mean": np.mean(v), "std": np.std(v), "n_splits": len(v)}
-                 for (c, f), v in sorted(feat_vals.items(), key=lambda kv: (kv[0][0], FEATURES.index(kv[0][1])))]
+    feat_rows = [
+        {"class": c, "feature": f, "mean": np.mean(v), "std": np.std(v), "n_splits": len(v)}
+        for (c, f), v in sorted(feat_vals.items(), key=lambda kv: (kv[0][0], FEATURES.index(kv[0][1])))
+    ]
     return pd.DataFrame(class_rows), pd.DataFrame(feat_rows)
 
 
 def main():
+    """Computes the noise floor and writes the JSON and CSV files."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--mode", default="test", choices=["train", "eval", "test", "all"])
@@ -99,15 +124,17 @@ def main():
     args = parser.parse_args()
 
     cfg = load_protocol_config(args.config)
-    min_travel = cfg['windowing'].get('min_z_travel', 0.5)
+    min_travel = cfg["windowing"].get("min_z_travel", 0.5)
     out_dir = results_dir("gt_noise_floor")
 
     seqs = load_gt_sequences(cfg, args.mode)
     feats, disps, tracker = extract_features(seqs, min_travel)
     sevs = np.array([s["sev"] for s in seqs])
     patients = np.array([s["patient"] for s in seqs])
-    print(f"[Noise Floor] {len(seqs)} {args.mode} sequences from {len(set(patients))} patients, "
-          f"{int((disps >= min_travel).sum())} mobile")
+    print(
+        f"[Noise Floor] {len(seqs)} {args.mode} sequences from {len(set(patients))} patients, "
+        f"{int((disps >= min_travel).sum())} mobile"
+    )
 
     rng = np.random.default_rng(args.seed)
     levels = {
@@ -127,8 +154,18 @@ def main():
 
     # Class-3 normalized energy floor on all class-3 sequences (same computation as the run metrics)
     gt3 = feats[sevs == 3][:, STATIONARY_IDX]
-    energy_floor = float(np.nanmean([tracker.comparator.compute_energy_noise_floor(gt3[:, j], tracker.noise_floor_splits, tracker.seed)
-                                     for j in range(gt3.shape[1])])) if len(gt3) >= 4 else float("nan")
+    energy_floor = (
+        float(
+            np.nanmean(
+                [
+                    tracker.comparator.compute_energy_noise_floor(gt3[:, j], tracker.noise_floor_splits, tracker.seed)
+                    for j in range(gt3.shape[1])
+                ]
+            )
+        )
+        if len(gt3) >= 4
+        else float("nan")
+    )
     print(f"\n[Class 3] normalized energy noise floor: {energy_floor:.3f} ({len(gt3)} sequences)")
 
     # Summary keyed like the run metrics (sequence level = primary floor)

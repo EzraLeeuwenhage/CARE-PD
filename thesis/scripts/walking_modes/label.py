@@ -21,7 +21,8 @@ from collections import defaultdict
 import matplotlib.pyplot as plt
 import numpy as np
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, normalize_clip_key
+from thesis.src.data_splits import normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
 from thesis.src.utils.pipeline_utils import load_config
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"

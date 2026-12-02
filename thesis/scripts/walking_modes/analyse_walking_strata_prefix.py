@@ -26,7 +26,8 @@ from sklearn.model_selection import RepeatedStratifiedKFold, cross_val_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, normalize_clip_key
+from thesis.src.data_splits import normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
 from thesis.src.utils.pipeline_utils import load_config
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"

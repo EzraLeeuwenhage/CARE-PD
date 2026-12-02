@@ -11,8 +11,8 @@ Usage:  python -m thesis.experiments.analysis.feature_distributions
 
 import matplotlib.pyplot as plt
 
+from thesis.experiments.analysis.gait_data import load
 from thesis.experiments.analysis import label_hides_motion as lhm
-from thesis.experiments.analysis.foundation_check import load
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 from thesis.src.utils.selection_metrics import H36M_FEATURES, SMPL_FEATURES
 

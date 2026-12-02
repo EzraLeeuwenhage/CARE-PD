@@ -24,17 +24,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
-from thesis.experiments.analysis.foundation_check import RQ1_DIR
-from thesis.experiments.analysis.presentation_gifs import FPS, MUTED, selected_sequences
+from thesis.experiments.analysis.gait_data import FPS, RQ1_DIR, selected_sequences
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, MUTED
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, repo_path, results_dir
+from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.utils.rendering.render_h36m_gif import render_h36m_trail
-from thesis.src.utils.selection_metrics import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 
-SCENARIOS = {"typical_by_class": ("typical_by_class.gif", True),
-             "class2_like_class0": ("class2_like_class0.gif", True),
-             "class2_like_class0_hidden": ("class2_like_class0.gif", False)}
-CENTER_X, ORTHO_SCALE, ASPECT = 3.3, 7.6, 3.7   # view from -0.5 to 7.1 m, about 2 m high
+SCENARIOS = {
+    "typical_by_class": ("typical_by_class.gif", True),
+    "class2_like_class0": ("class2_like_class0.gif", True),
+    "class2_like_class0_hidden": ("class2_like_class0.gif", False),
+}
+CENTER_X, ORTHO_SCALE, ASPECT = 3.3, 7.6, 3.7  # view from -0.5 to 7.1 m, about 2 m high
 
 
 def aligned_frames(pose, trans, frames, direction=None):
@@ -42,16 +43,20 @@ def aligned_frames(pose, trans, frames, direction=None):
     that the pelvis walks along +x from x = 0, floor at y = 0. direction: optional fixed walking direction (dx, dz) in
     world axes instead of first -> last pelvis; (0, 1) keeps the data axes: columns (z, y, -x) of the world."""
     from smplx.body_models import SMPL
+
     p = torch.as_tensor(np.asarray(pose)[frames], dtype=torch.float32).reshape(len(frames), 72)
     with torch.no_grad():
-        verts = SMPL(model_path=repo_path(SMPL_MODEL_PATH), num_betas=10).eval()(
-            betas=torch.zeros(len(p), 10), body_pose=p[:, 3:], global_orient=p[:, :3]).vertices.numpy()
+        verts = (
+            SMPL(model_path=repo_path(SMPL_MODEL_PATH), num_betas=10)
+            .eval()(betas=torch.zeros(len(p), 10), body_pose=p[:, 3:], global_orient=p[:, :3])
+            .vertices.numpy()
+        )
     verts = verts + np.asarray(trans)[frames][:, None, :]
     joints = np.einsum("jv,fvc->fjc", np.load(repo_path(H36M_REGRESSOR_PATH)), verts)
     start = joints[0, 0].copy()
     d = joints[-1, 0, [0, 2]] - start[[0, 2]] if direction is None else np.asarray(direction, dtype=float)
     dx, dz = d / (np.linalg.norm(d) + 1e-8)
-    rot = np.array([[dx, 0, dz], [0, 1, 0], [-dz, 0, dx]])         # rotation about y: walking direction -> +x
+    rot = np.array([[dx, 0, dz], [0, 1, 0], [-dz, 0, dx]])  # rotation about y: walking direction -> +x
     floor = verts[..., 1].min()
     out = []
     for a in (verts, joints):
@@ -66,11 +71,34 @@ def title_of(r, show_label):
 
 
 def render_blender(npy, png, color, args):
-    cmd = [sys.executable, "-m", "thesis.src.utils.rendering.render_smpl_with_blender", "--vertices_npy", str(npy),
-           "--trail", "--sequence_key", npy.stem, "--output_path", str(png), "--color", color, "--blender",
-           args.blender, "--resolution", str(args.resolution), "--aspect", str(ASPECT), "--ortho_scale",
-           str(ORTHO_SCALE), "--center_x", str(CENTER_X), "--samples", str(args.samples), "--render_engine",
-           args.engine] + (["--gpu"] if args.gpu else [])
+    cmd = [
+        sys.executable,
+        "-m",
+        "thesis.src.utils.rendering.render_smpl_with_blender",
+        "--vertices_npy",
+        str(npy),
+        "--trail",
+        "--sequence_key",
+        npy.stem,
+        "--output_path",
+        str(png),
+        "--color",
+        color,
+        "--blender",
+        args.blender,
+        "--resolution",
+        str(args.resolution),
+        "--aspect",
+        str(ASPECT),
+        "--ortho_scale",
+        str(ORTHO_SCALE),
+        "--center_x",
+        str(CENTER_X),
+        "--samples",
+        str(args.samples),
+        "--render_engine",
+        args.engine,
+    ] + (["--gpu"] if args.gpu else [])
     subprocess.run(cmd, check=True)
 
 
@@ -81,7 +109,7 @@ def compose(pngs, titles, distances, out_path, width=6.3):
     fig, axes = plt.subplots(len(pngs), 1, figsize=(width, width / ASPECT * len(pngs) + 0.45), sharex=True)
     for ax, png, title, dist in zip(axes, pngs, titles, distances):
         img = plt.imread(png)
-        if img.shape[-1] == 4:                                       # transparent render on a white page
+        if img.shape[-1] == 4:  # transparent render on a white page
             img = img[..., :3] * img[..., 3:] + (1 - img[..., 3:])
         ax.imshow(img, extent=[x0, x1, 0, h], aspect="equal")
         ax.set_yticks([])

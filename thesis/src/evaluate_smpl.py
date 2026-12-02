@@ -1,40 +1,76 @@
+"""Metrics of SMPL pose sequences: joint angle error and clinical gait features from the angular-speed spectrum."""
+
 import json
 import os
-import torch
-import numpy as np
 from collections import defaultdict
 from pathlib import Path
+
+import numpy as np
+import torch
 from scipy.spatial.transform import Rotation
+
 from thesis.src.utils.geometry_utils import pose_to_rmat
 
 
 class SMPLEvaluator:
+    """Evaluates SMPL pose sequences.
+
+    Computes the mean per-joint angular error (MPJAE) as the geodesic distance between rotations, and three
+    clinical features from the spectrum of the joint angular speed: ankle bradykinesia, spine rigidity and wrist
+    smoothness.
+
+    Args:
+        fps: Frame rate of the sequences.
+        nfft: Length of the FFT used for the spectra.
+        num_workers: Number of parallel workers.
+    """
+
     def __init__(self, fps: int = 30, nfft: int = 2048, num_workers: int = 4):
         """Evaluator for SMPL pose sequences using SO(3) Geodesic Distance and Clinical Gait Metrics."""
         self.fps = fps
         self.nfft = nfft
         self.num_workers = num_workers
-        self.trapz_fn = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+        self.trapz_fn = getattr(np, "trapezoid", getattr(np, "trapz", None))
 
         # Standard 24 SMPL model joint names ordered by index
         self.JOINT_NAMES = [
-            'Pelvis', 'L_Hip', 'R_Hip', 'Spine1', 'L_Knee', 'R_Knee',
-            'Spine2', 'L_Ankle', 'R_Ankle', 'Spine3', 'L_Foot', 'R_Foot',
-            'Neck', 'L_Collar', 'R_Collar', 'Head', 'L_Shoulder', 'R_Shoulder',
-            'L_Elbow', 'R_Elbow', 'L_Wrist', 'R_Wrist', 'L_Hand', 'R_Hand'
+            "Pelvis",
+            "L_Hip",
+            "R_Hip",
+            "Spine1",
+            "L_Knee",
+            "R_Knee",
+            "Spine2",
+            "L_Ankle",
+            "R_Ankle",
+            "Spine3",
+            "L_Foot",
+            "R_Foot",
+            "Neck",
+            "L_Collar",
+            "R_Collar",
+            "Head",
+            "L_Shoulder",
+            "R_Shoulder",
+            "L_Elbow",
+            "R_Elbow",
+            "L_Wrist",
+            "R_Wrist",
+            "L_Hand",
+            "R_Hand",
         ]
-        
+
         # Self-defined categories for MPJAE analysis
         self.JOINT_GROUPS = {
-            'Overall': list(range(24)),
-            'Lower Body': [0, 1, 2, 4, 5, 7, 8, 10, 11],
-            'Upper Body': [3, 6, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
-            'Hips': [1, 2],
-            'Knees': [4, 5],
-            'Ankles': [7, 8],
-            'Shoulders': [16, 17],
-            'Left Body': [1, 4, 7, 10, 13, 16, 18, 20, 22],
-            'Right Body': [2, 5, 8, 11, 14, 17, 19, 21, 23]
+            "Overall": list(range(24)),
+            "Lower Body": [0, 1, 2, 4, 5, 7, 8, 10, 11],
+            "Upper Body": [3, 6, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+            "Hips": [1, 2],
+            "Knees": [4, 5],
+            "Ankles": [7, 8],
+            "Shoulders": [16, 17],
+            "Left Body": [1, 4, 7, 10, 13, 16, 18, 20, 22],
+            "Right Body": [2, 5, 8, 11, 14, 17, 19, 21, 23],
         }
 
         # Pelvis, Hips, Spine1, Knees, Ankles, Shoulders, Elbows
@@ -58,8 +94,8 @@ class SMPLEvaluator:
             f"and Generated {tuple(gen_pose.shape)}. Sequences must have identical lengths."
         )
 
-        R_gt = pose_to_rmat(gt_pose)   
-        R_gen = pose_to_rmat(gen_pose) 
+        R_gt = pose_to_rmat(gt_pose)
+        R_gen = pose_to_rmat(gen_pose)
 
         # Compute relative rotation matrix: R_rel = R_gen * R_gt^T
         R_rel = torch.matmul(R_gen, R_gt.transpose(-1, -2))
@@ -73,11 +109,11 @@ class SMPLEvaluator:
 
         # Compute geodesic distance and mean over all frames/joints/batches
         d_geo = torch.acos(cos_theta)
-        
+
         if not return_per_joint:
             # Compute mean error over 12 hardest joints to learn
             return torch.mean(d_geo[..., self.HARD_MPJAE_JOINTS]).item()
-            
+
         # Collapse all leading dimensions EXCEPT the last joint dimension (dim=-1)
         dims_to_collapse = tuple(range(d_geo.dim() - 1))
         per_joint_mpjae = torch.mean(d_geo, dim=dims_to_collapse)
@@ -87,10 +123,11 @@ class SMPLEvaluator:
     # CLINICAL GAIT METRICS (BRADYKINESIA, RIGIDITY, SMOOTHNESS)
     # -------------------------------------------------------------
     def compute_clinical_metrics(self, seq_pose):
-        """Extracts the 3 core clinical metrics from sequence poses:
-        1. Ankle Bradykinesia: min(L, R) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
-        2. Spine Rigidity: mean(Spine2, Spine3) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
-        3. Wrist Smoothness AUC: max(L, R) relative PSD energy in jitter band (3.0–8.0 Hz, %)
+        """Computes the three clinical features of one sequence from the spectrum of the angular speed.
+
+        1. Ankle bradykinesia: min(L, R) physical amplitude AUC (0.5-8.0 Hz, deg/s*Hz).
+        2. Spine rigidity: mean(Spine2, Spine3) physical amplitude AUC (0.5-8.0 Hz, deg/s*Hz).
+        3. Wrist smoothness AUC: max(L, R) relative PSD energy in the jitter band (3.0-8.0 Hz, %).
         """
         rot_mats = pose_to_rmat(seq_pose)
         if isinstance(rot_mats, torch.Tensor):
@@ -98,11 +135,7 @@ class SMPLEvaluator:
 
         T, J, _, _ = rot_mats.shape
         if T < 2:
-            return {
-                "ankle_bradykinesia": np.nan,
-                "spine_rigidity": np.nan,
-                "wrist_smoothness_auc": np.nan
-            }
+            return {"ankle_bradykinesia": np.nan, "spine_rigidity": np.nan, "wrist_smoothness_auc": np.nan}
 
         # Calculate relative angular velocities on SO(3)
         R_t = rot_mats[:-1]
@@ -117,7 +150,6 @@ class SMPLEvaluator:
         omega_t = rotvecs * self.fps  # rad/s
         a_t = np.linalg.norm(omega_t, axis=-1)  # (T-1, J) in rad/s
 
-        N = a_t.shape[0]
         RAD2DEG = 180.0 / np.pi
         f = np.fft.rfftfreq(self.nfft, d=1.0 / self.fps)
 
@@ -127,45 +159,45 @@ class SMPLEvaluator:
         def _compute_phys_auc(joint_idx: int) -> float:
             """Computes Cumulative Harmonic Amplitude (0.5-8.0 Hz) in deg/s·Hz to quantify bradykinesia."""
             velocity_rad_per_s = a_t[:, joint_idx]
-            
+
             # Remove DC component (0 Hz) to normalize for walking speed
             velocity_centered = velocity_rad_per_s - np.mean(velocity_rad_per_s)
-            
+
             # DFT using FFT algorithm magnitudes
             fft_magnitudes = np.abs(np.fft.rfft(velocity_centered, n=self.nfft))
-            
+
             # Normalize by sequence length (2/N) for duration invariance, convert rad/s -> deg/s
             num_frames = len(velocity_centered)
             harmonic_amplitudes_deg = (2.0 / num_frames) * fft_magnitudes * RAD2DEG
-            
+
             # Integrate physical amplitude across the functional gait band (0.5 - 8.0 Hz)
             band_amplitudes = harmonic_amplitudes_deg[mask_brady]
             band_frequencies = f[mask_brady]
             auc_deg_per_s_hz = float(self.trapz_fn(band_amplitudes, band_frequencies))
-            
+
             return auc_deg_per_s_hz
 
         def _compute_smoothness_auc(joint_idx: int) -> float:
             """Computes Relative Kinetic Energy (%) consumed by 3.0-8.0 Hz tremor/jitter."""
             velocity_rad_per_s = a_t[:, joint_idx]
-            
+
             # Remove DC component
             velocity_centered = velocity_rad_per_s - np.mean(velocity_rad_per_s)
-            
+
             # FFT magnitudes
             fft_magnitudes = np.abs(np.fft.rfft(velocity_centered, n=self.nfft))
-            
+
             # Square amplitudes to get Power Spectral Density (proportional to rotational kinetic energy)
-            raw_power_spectrum = (fft_magnitudes ** 2) / self.nfft
-            
+            raw_power_spectrum = (fft_magnitudes**2) / self.nfft
+
             # Normalize by total power to isolate spectral shape independent of overall walking speed
             total_energy = np.sum(raw_power_spectrum) + 1e-8
             relative_energy_distribution = raw_power_spectrum / total_energy
-            
+
             # Sum relative energy in the pathological tremor/jitter band (3.0 - 8.0 Hz) as a percentage
             jitter_energy_fraction = np.sum(relative_energy_distribution[mask_jitter])
             jitter_energy_pct = float(jitter_energy_fraction) * 100.0
-            
+
             return jitter_energy_pct
 
         # Ankle Bradykinesia (L_Ankle=7, R_Ankle=8)
@@ -186,17 +218,11 @@ class SMPLEvaluator:
         return {
             "ankle_bradykinesia": ankle_bradykinesia,
             "spine_rigidity": spine_rigidity,
-            "wrist_smoothness_auc": wrist_smoothness_auc
+            "wrist_smoothness_auc": wrist_smoothness_auc,
         }
 
     def evaluate_from_memory(
-        self, 
-        gt_data, 
-        gen_data, 
-        labels, 
-        gen_labels=None,
-        compute_mpjae=True, 
-        compute_clinical=True
+        self, gt_data, gen_data, labels, gen_labels=None, compute_mpjae=True, compute_clinical=True
     ):
         """Computes metrics from pose dictionaries in memory."""
         if gen_labels is None:
@@ -210,7 +236,7 @@ class SMPLEvaluator:
 
         # MPJAE (always paired 1:1 against Ground Truth prefix label)
         if compute_mpjae:
-            common_keys = [k for k in gt_data.keys() if k in gen_data and not k.endswith('_trans')]
+            common_keys = [k for k in gt_data.keys() if k in gen_data and not k.endswith("_trans")]
             if len(common_keys) > 0:
                 print(f"  [SMPLEvaluator] Computing MPJAE on {len(common_keys)} paired sequences...")
                 mpjae_tasks = [(k, gt_data[k], gen_data[k]) for k in common_keys]
@@ -235,23 +261,35 @@ class SMPLEvaluator:
                     per_sequence_results[k] = {
                         "severity": sev,
                         "overall_mpjae": float(np.mean(per_joint_err[self.HARD_MPJAE_JOINTS])),
-                        "per_joint_mpjae": {j_name: float(per_joint_err[i]) for i, j_name in enumerate(self.JOINT_NAMES)}
+                        "per_joint_mpjae": {
+                            j_name: float(per_joint_err[i]) for i, j_name in enumerate(self.JOINT_NAMES)
+                        },
                     }
 
         # Pathology clinical metrics
         if compute_clinical:
-            gt_keys = [k for k in gt_data.keys() if not k.endswith('_trans')]
-            gen_keys = [k for k in gen_data.keys() if not k.endswith('_trans')]
+            gt_keys = [k for k in gt_data.keys() if not k.endswith("_trans")]
+            gen_keys = [k for k in gen_data.keys() if not k.endswith("_trans")]
 
-            gt_clin = Parallel(n_jobs=n_workers, backend="loky")(
-                delayed(self.compute_clinical_metrics)(gt_data[k]) for k in gt_keys) if gt_keys else []
-            gen_clin = Parallel(n_jobs=n_workers, backend="loky")(
-                delayed(self.compute_clinical_metrics)(gen_data[k]) for k in gen_keys) if gen_keys else []
+            gt_clin = (
+                Parallel(n_jobs=n_workers, backend="loky")(
+                    delayed(self.compute_clinical_metrics)(gt_data[k]) for k in gt_keys
+                )
+                if gt_keys
+                else []
+            )
+            gen_clin = (
+                Parallel(n_jobs=n_workers, backend="loky")(
+                    delayed(self.compute_clinical_metrics)(gen_data[k]) for k in gen_keys
+                )
+                if gen_keys
+                else []
+            )
 
             metric_fields = [
                 ("ankle_bradykinesia", "Ankle_Bradykinesia"),
                 ("spine_rigidity", "Spine_Rigidity"),
-                ("wrist_smoothness_auc", "Wrist_Smoothness_AUC")
+                ("wrist_smoothness_auc", "Wrist_Smoothness_AUC"),
             ]
 
             # Bin GT clinical features by actual Ground Truth label
@@ -286,36 +324,36 @@ class SMPLEvaluator:
                 cls_key: {m: [float(x) for x in vals] for m, vals in metrics_dict.items()}
                 for cls_key, metrics_dict in results.items()
             },
-            "per_sequence_results": per_sequence_results
+            "per_sequence_results": per_sequence_results,
         }
 
         return summary_results, cache_data
 
     def evaluate_and_cache(self, gt_npz_path, gen_npz_path, labels_path, cache_output_path):
         """Loads unified GT/Gen datasets from disk, computes metrics, and caches results to JSON."""
-        with open(labels_path, 'r') as f:
+        with open(labels_path) as f:
             labels = json.load(f)["key_to_severity"]
 
         gt_data = np.load(gt_npz_path, allow_pickle=True)
         gen_data = np.load(gen_npz_path, allow_pickle=True)
-        
-        gt_data = gt_data['arr_0'].item() if 'arr_0' in gt_data.files else {k: gt_data[k] for k in gt_data.files}
-        gen_data = gen_data['arr_0'].item() if 'arr_0' in gen_data.files else {k: gen_data[k] for k in gen_data.files}
-        
+
+        gt_data = gt_data["arr_0"].item() if "arr_0" in gt_data.files else {k: gt_data[k] for k in gt_data.files}
+        gen_data = gen_data["arr_0"].item() if "arr_0" in gen_data.files else {k: gen_data[k] for k in gen_data.files}
+
         summary_results, cache_data = self.evaluate_from_memory(gt_data, gen_data, labels)
-                
+
         out_path = Path(cache_output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(out_path, 'w') as f:
+        with open(out_path, "w") as f:
             json.dump(cache_data, f, indent=4)
-            
+
         return summary_results
 
 
 if __name__ == "__main__":
     evaluator = SMPLEvaluator(fps=30)
     base_dir = Path("thesis/data/processed/JointModel-MLP-Baseline")
-    
+
     gt_path = base_dir / "6D_SMPL" / "ground_truth_6d.npz"
     gen_path = base_dir / "6D_SMPL" / "generated_6d.npz"
     labels_path = base_dir / "h36m" / "gen_labels.json"
@@ -331,12 +369,17 @@ if __name__ == "__main__":
         gt_npz_path=str(gt_path),
         gen_npz_path=str(gen_path),
         labels_path=str(labels_path),
-        cache_output_path=str(output_path)
+        cache_output_path=str(output_path),
     )
 
     print("\nSMPL Clinical Evaluation Complete!")
     for severity, metrics in smpl_summary.items():
-        print(f"  -> {severity:<10}: MPJAE = {np.degrees(metrics['Overall']):.2f}° | "
-              f"Ankle Brady (GT/Gen) = {metrics['GT_Ankle_Bradykinesia']:.1f} / {metrics['Gen_Ankle_Bradykinesia']:.1f} deg/s·Hz | "
-              f"Spine Rigidity (GT/Gen) = {metrics['GT_Spine_Rigidity']:.1f} / {metrics['Gen_Spine_Rigidity']:.1f} deg/s·Hz | "
-              f"Wrist Jitter (GT/Gen) = {metrics['GT_Wrist_Smoothness_AUC']:.1f}% / {metrics['Gen_Wrist_Smoothness_AUC']:.1f}%")
+        print(
+            f"  -> {severity:<10}: MPJAE = {np.degrees(metrics['Overall']):.2f}° | "
+            f"Ankle Brady (GT/Gen) = {metrics['GT_Ankle_Bradykinesia']:.1f} / {metrics['Gen_Ankle_Bradykinesia']:.1f} "
+            f"deg/s·Hz | "
+            f"Spine Rigidity (GT/Gen) = {metrics['GT_Spine_Rigidity']:.1f} / {metrics['Gen_Spine_Rigidity']:.1f} "
+            f"deg/s·Hz | "
+            f"Wrist Jitter (GT/Gen) = {metrics['GT_Wrist_Smoothness_AUC']:.1f}% / "
+            f"{metrics['Gen_Wrist_Smoothness_AUC']:.1f}%"
+        )

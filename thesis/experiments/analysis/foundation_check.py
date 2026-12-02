@@ -24,64 +24,16 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import kruskal, rankdata, spearmanr
+from scipy.stats import rankdata, spearmanr
 
-from thesis.experiments.analysis.dataset_overview import DISPLAY, STRATA, STRATA_COLORS
-from thesis.experiments.analysis.paradigm_detail import window_stratum
-from thesis.experiments.common import DEFAULT_CONFIG, extract_features, load_gt_sequences, load_protocol_config, \
+from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, epsilon_sq, load, stratum_200
+from thesis.experiments.analysis.walker_plots import STRATA_RQ1
+from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, \
     repo_path, results_dir
 from thesis.src.utils.selection_metrics import FEATURES
 
-RQ1_DIR = "rq1_evaluation_motivation"
-SEV_FEATURES = ["mean_step_length", "mean_global_walking_speed", "ankle_bradykinesia", "spine_rigidity"]
 OTHER = [f for f in FEATURES if f not in SEV_FEATURES and f != "mean_active_walking_speed"]
-STRATA_RQ1 = [DISPLAY[s] for s in STRATA if s != "Gait_Termination"]
-COLORS_RQ1 = dict(zip(STRATA_RQ1, [c for s, c in zip(STRATA, STRATA_COLORS) if s != "Gait_Termination"]))
 INK, GRID, SURFACE = "#1f1e1c", "#e1e0d9", "#fcfcfb"
-
-
-VARIABLE_REASONS = ["in place", "freeze", "irregular speed", "detour", "turn"]  # rule order of variable gait
-
-
-def stratum_200(trans, return_stats=False):
-    """Report name of the stratum of one window. Gait termination is dropped as a stratum: those windows fall through
-    to the later rules (shuffling, variable gait or steady walking)."""
-    label, stats = window_stratum(trans, skip_termination=True, return_stats=True)
-    return (DISPLAY[label], stats) if return_stats else DISPLAY[label]
-
-
-def variable_reason(st):
-    """First condition of the variable-gait rules that holds (Section 6.1, rules 2 and 6)."""
-    if st["net_disp"] < 0.50:
-        return "in place"
-    for name, hit in (("freeze", st["mid_freeze_run"] >= 15), ("irregular speed", st["cv_v"] >= 0.25),
-                      ("detour", st["tortuosity"] >= 1.12), ("turn", st["heading_dev_deg"] >= 25.0)):
-        if hit:
-            return name
-    return "none"
-
-
-def load(cfg):
-    """One row per valid sequence: features, displacement, patient, recording, class and 200-frame stratum."""
-    seqs = load_gt_sequences(cfg, "all")
-    keys = np.array([s["key"] for s in seqs])
-    cache = results_dir(f"{RQ1_DIR}/1_foundation") / "features_all.npz"
-    if cache.exists() and np.array_equal(np.load(cache)["keys"], keys):
-        f = np.load(cache)
-        feats, disps = f["feats"], f["disps"]
-    else:
-        feats, disps, _ = extract_features(seqs, cfg['windowing']['min_z_travel'])
-        np.savez(cache, keys=keys, feats=feats, disps=disps)
-    df = pd.DataFrame(feats, columns=list(FEATURES))
-    df.insert(0, "key", keys)
-    df["recording"] = [k.split("_wid")[0] for k in keys]
-    df["patient"] = [s["patient"] for s in seqs]
-    df["sev"] = [s["sev"] for s in seqs]
-    strata = [stratum_200(s["trans"], return_stats=True) for s in seqs]
-    df["stratum"] = [lab for lab, _ in strata]
-    df["variable_reason"] = [variable_reason(st) if lab == "variable gait" else "" for lab, st in strata]
-    df["disp_m"] = disps
-    return df, seqs
 
 
 def within_patient_rho(d, feat):
@@ -92,38 +44,6 @@ def within_patient_rho(d, feat):
     r = lambda col: d.groupby("patient")[col].transform(lambda x: rankdata(x) - rankdata(x).mean())
     per_patient = d.groupby("patient")[["sev", feat]].apply(lambda g: spearmanr(g.sev, g[feat])[0])
     return np.corrcoef(r("sev"), r(feat))[0, 1], (np.sign(per_patient) == np.sign(np.nanmedian(per_patient))).mean()
-
-
-def epsilon_sq(x, groups):
-    g = [x[groups == s] for s in np.unique(groups) if (groups == s).sum() >= 5]
-    if len(g) < 2:
-        return np.nan
-    n = sum(len(v) for v in g)
-    return kruskal(*g)[0] * (n + 1) / (n ** 2 - 1)
-
-
-def plot_strata(tab, out_path):
-    """Share of each stratum per class, with counts."""
-    shares = tab.div(tab.sum(axis=1), axis=0)
-    fig, ax = plt.subplots(figsize=(9, 3.6))
-    left = np.zeros(len(tab))
-    for name in tab.columns:
-        color = COLORS_RQ1[name]
-        ax.barh(range(len(tab)), shares[name], left=left, color=color, edgecolor=SURFACE, lw=2, label=name)
-        for i, (v, n) in enumerate(zip(shares[name], tab[name])):
-            if v > 0.06:
-                ax.text(left[i] + v / 2, i, str(n), ha="center", va="center", fontsize=8,
-                        color=INK if color in ("#eda100", "#e87ba4") else "white")
-        left += shares[name].values
-    ax.set_yticks(range(len(tab)), [f"class {c} ({tab.loc[c].sum()})" for c in tab.index])
-    ax.invert_yaxis()
-    ax.set_xlim(0, 1)
-    ax.set_xlabel("share of sequences (stratum of the first 200 frames)")
-    ax.legend(ncol=len(tab.columns), fontsize=8, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.0))
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=200, facecolor=SURFACE)
-    plt.close(fig)
 
 
 def full_vs_window(cfg, seqs, out):

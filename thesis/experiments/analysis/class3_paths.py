@@ -11,8 +11,9 @@ import argparse
 
 import matplotlib.pyplot as plt
 
-from thesis.experiments.analysis.foundation_check import RQ1_DIR, load
-from thesis.experiments.analysis.walk_types import INK, INK2, MUTED, SURFACE, aligned_path, style
+from thesis.experiments.analysis.gait_data import RQ1_DIR, aligned_path, load
+from thesis.experiments.analysis.plot_style import INK, INK2, MUTED, SURFACE
+from thesis.experiments.analysis.walker_plots import style
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 COLORS = {"standing still": "#1f9e57", "moving": "#2a78d6"}
@@ -32,12 +33,12 @@ def main():
     print(c3.groupby("group").disp_m.describe().round(2))
 
     fig, ax = plt.subplots(figsize=(6.3, 2.5), facecolor=SURFACE)
-    ins = ax.inset_axes([0.52, 0.04, 0.24, 0.40])                          # zoom on the start: standing still
-    for r in c3.sort_values("group", ascending=False).itertuples():        # standing still first, moving on top
+    ins = ax.inset_axes([0.52, 0.04, 0.24, 0.40])  # zoom on the start: standing still
+    for r in c3.sort_values("group", ascending=False).itertuples():  # standing still first, moving on top
         p = aligned_path(trans[r.key])
         c = COLORS[r.group]
-        for a in ((ax, ins) if r.group == "standing still" else (ax,)):
-            a.plot(p[:, 1], p[:, 0], color=c, lw=1.2, alpha=0.85)          # horizontal: forward to the right
+        for a in (ax, ins) if r.group == "standing still" else (ax,):
+            a.plot(p[:, 1], p[:, 0], color=c, lw=1.2, alpha=0.85)  # horizontal: forward to the right
             a.plot(p[-1, 1], p[-1, 0], "o", color=c, ms=3)
     for a in (ax, ins):
         a.plot(0, 0, "o", color=INK, ms=3.5, zorder=5)

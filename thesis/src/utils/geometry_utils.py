@@ -1,33 +1,43 @@
+"""Rotation conversions and the SMPL to H36M joint mapping, in PyTorch so that they run on the GPU."""
+
 import numpy as np
 import torch
 from smplx.lbs import vertices2joints
-from scipy.spatial.transform import Rotation as R
+
 from thesis.src.care_pd.conversion_utils import axis_angle_to_matrix
 
+
 def gram_schmidt_to_rmat(pose_tensor):
-    """
-    Gram-Schmidt to convert 6d pose tensors to (..., 3, 3) rotation matrices.
-    Constructs the rotation matrix by stacking rows due to original CARE-PD formatting.
+    """Converts 6D rotations to rotation matrices with Gram-Schmidt.
+
+    The matrix is built from rows, because CARE-PD stores the first two rows of the matrix as the 6D rotation.
+
+    Args:
+        pose_tensor: 6D rotations, shape (..., 6).
+
+    Returns:
+        Rotation matrices, shape (..., 3, 3).
     """
     if isinstance(pose_tensor, np.ndarray):
         pose_tensor = torch.tensor(pose_tensor, dtype=torch.float32)
 
     v1 = pose_tensor[..., :3]
     v2 = pose_tensor[..., 3:]
-    
+
     x = torch.nn.functional.normalize(v1, dim=-1)
     y_raw = v2 - (torch.sum(x * v2, dim=-1, keepdim=True) * x)
     y = torch.nn.functional.normalize(y_raw, dim=-1)
     z = torch.cross(x, y, dim=-1)
-    
+
     # Stack into (..., 3, 3) rotation matrices
     # and handle x,y,z as rows because CARE-PD formatted 6D rotations as first 2 rows
     return torch.stack([x, y, z], dim=-2)
 
+
 def matrix_to_quaternion(matrix: torch.Tensor) -> torch.Tensor:
-    """
-    Converts (..., 3, 3) rotation matrices to (..., 4) unit quaternions [w, x, y, z] on GPU.
-    Uses Shepperd's algorithm for numerical stability near singular boundaries.
+    """Converts rotation matrices (..., 3, 3) to unit quaternions (..., 4) in the order [w, x, y, z].
+
+    Uses Shepperd's method, which stays accurate near the singular cases.
     """
     m00, m01, m02 = matrix[..., 0, 0], matrix[..., 0, 1], matrix[..., 0, 2]
     m10, m11, m12 = matrix[..., 1, 0], matrix[..., 1, 1], matrix[..., 1, 2]
@@ -44,35 +54,43 @@ def matrix_to_quaternion(matrix: torch.Tensor) -> torch.Tensor:
     cond1 = (m00 >= m11) & (m00 >= m22)
     cond2 = m11 >= m22
 
-    w = torch.where(cond0, q0, torch.where(cond1, (m21 - m12) / (4.0 * q1), 
-                    torch.where(cond2, (m02 - m20) / (4.0 * q2), (m10 - m01) / (4.0 * q3))))
-    x = torch.where(cond0, (m21 - m12) / (4.0 * q0), 
-                    torch.where(cond1, q1, torch.where(cond2, (m01 + m10) / (4.0 * q2), (m02 + m20) / (4.0 * q3))))
-    y = torch.where(cond0, (m02 - m20) / (4.0 * q0), 
-                    torch.where(cond1, (m01 + m10) / (4.0 * q1), torch.where(cond2, q2, (m12 + m21) / (4.0 * q3))))
-    z = torch.where(cond0, (m10 - m01) / (4.0 * q0), 
-                    torch.where(cond1, (m02 + m20) / (4.0 * q1), torch.where(cond2, (m12 + m21) / (4.0 * q2), q3)))
+    w = torch.where(
+        cond0,
+        q0,
+        torch.where(
+            cond1, (m21 - m12) / (4.0 * q1), torch.where(cond2, (m02 - m20) / (4.0 * q2), (m10 - m01) / (4.0 * q3))
+        ),
+    )
+    x = torch.where(
+        cond0,
+        (m21 - m12) / (4.0 * q0),
+        torch.where(cond1, q1, torch.where(cond2, (m01 + m10) / (4.0 * q2), (m02 + m20) / (4.0 * q3))),
+    )
+    y = torch.where(
+        cond0,
+        (m02 - m20) / (4.0 * q0),
+        torch.where(cond1, (m01 + m10) / (4.0 * q1), torch.where(cond2, q2, (m12 + m21) / (4.0 * q3))),
+    )
+    z = torch.where(
+        cond0,
+        (m10 - m01) / (4.0 * q0),
+        torch.where(cond1, (m02 + m20) / (4.0 * q1), torch.where(cond2, (m12 + m21) / (4.0 * q2), q3)),
+    )
 
     q = torch.stack([w, x, y, z], dim=-1)
     return torch.where(q[..., :1] < 0, -q, q)
 
 
 def quaternion_to_axis_angle(quaternions: torch.Tensor) -> torch.Tensor:
-    """
-    Converts (..., 4) unit quaternions [w, x, y, z] to (..., 3) axis-angle vectors on GPU.
-    """
+    """Converts (..., 4) unit quaternions [w, x, y, z] to (..., 3) axis-angle vectors on GPU."""
     norms = torch.norm(quaternions[..., 1:], p=2, dim=-1, keepdim=True)
     half_angles = torch.atan2(norms, quaternions[..., :1])
     angles = 2.0 * half_angles
     eps = 1e-6
     small_angles = angles.abs() < eps
     sin_half_angles_over_angles = torch.empty_like(angles)
-    sin_half_angles_over_angles[~small_angles] = (
-        torch.sin(half_angles[~small_angles]) / angles[~small_angles]
-    )
-    sin_half_angles_over_angles[small_angles] = (
-        0.5 - (angles[small_angles] * angles[small_angles]) / 48
-    )
+    sin_half_angles_over_angles[~small_angles] = torch.sin(half_angles[~small_angles]) / angles[~small_angles]
+    sin_half_angles_over_angles[small_angles] = 0.5 - (angles[small_angles] * angles[small_angles]) / 48
     return quaternions[..., 1:] / sin_half_angles_over_angles
 
 
@@ -82,9 +100,10 @@ def matrix_to_axis_angle(rot_mats: torch.Tensor) -> torch.Tensor:
 
 
 def convert_6d_to_3d_axis_angle_smpl(pose_6d_tensor):
-    """
-    Converts 6D continuous rotations back to 3D Axis-Angle representations.
-    Dynamically handles batch dimensions (e.g., T, 24, 6 or B, T, 24, 6) entirely on GPU.
+    """Converts 6D rotations back to axis-angle vectors, for any number of leading batch dimensions.
+
+    Args:
+        pose_6d_tensor: Shape (..., 24, 6), for example (T, 24, 6) or (B, T, 24, 6).
     """
     is_numpy = isinstance(pose_6d_tensor, np.ndarray)
     if is_numpy:
@@ -95,16 +114,14 @@ def convert_6d_to_3d_axis_angle_smpl(pose_6d_tensor):
 
     return smpl_pose.cpu().numpy() if is_numpy else smpl_pose
 
+
 def pose_to_rmat(pose_tensor):
-    """
-    Dynamically infers the representation based on the last dimension size
-    and converts either 3D axis-angle or 6D continuous rotations to rotation matrices.
-    """
+    """Converts axis-angle (last dimension 3) or 6D rotations (last dimension 6) to rotation matrices."""
     if isinstance(pose_tensor, np.ndarray):
         pose_tensor = torch.tensor(pose_tensor, dtype=torch.float32)
-        
+
     dim = pose_tensor.shape[-1]
-    
+
     if dim == 3:
         return axis_angle_to_matrix(pose_tensor)
     elif dim == 6:
@@ -112,48 +129,17 @@ def pose_to_rmat(pose_tensor):
     else:
         raise ValueError(f"Expected last dimension to be 3 (axis-angle) or 6 (continuous), got {dim}")
 
-def forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, device):
-    """
-    Directly converts a single sequence of poses (3D or 6D) and translations 
-    to 3D H36M coordinates. Executes entirely in memory without intermediate files.
-    """
-    dim = pose_tensor.shape[-1]
-    
-    if dim == 6:
-        # 6D conversion currently requires Numpy/Scipy, so go to CPU
-        smpl_pose = torch.as_tensor(convert_6d_to_3d_axis_angle_smpl(pose_tensor), dtype=torch.float32, device=device)
-    elif dim == 3:
-        # remain on GPU for axis-angle to rotation matrix conversion
-        smpl_pose = torch.as_tensor(pose_tensor, dtype=torch.float32, device=device)
-    else:
-        raise ValueError(f"Unknown pose dimension {dim}")
-        
-    T = smpl_pose.shape[0]
-    
-    global_orient = smpl_pose[:, 0:1, :].reshape(T, -1)
-    body_pose     = smpl_pose[:, 1:24, :].reshape(T, -1)
-    world_trans_t = torch.as_tensor(trans, dtype=torch.float32, device=device)
-    
-    betas = torch.zeros((T, 10), device=device)
-    zero_pose = torch.zeros((T, 3), device=device)
-    zero_hand = torch.zeros((T, 15, 3), device=device)
-
-    with torch.no_grad():
-        out = smpl_model(betas=betas, body_pose=body_pose, global_orient=global_orient,
-                         jaw_pose=zero_pose, leye_pose=zero_pose, reye_pose=zero_pose,
-                         left_hand_pose=zero_hand, right_hand_pose=zero_hand,
-                         expression=betas)
-
-        vertices_world = out.vertices + world_trans_t[:, None, :]
-        h36m_joints = vertices2joints(h36m_regressor, vertices_world)
-        
-    return h36m_joints.cpu().numpy()
 
 def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, device, chunk_frames=2048):
-    """
-    High-throughput batched forward mapping of SMPL poses and translations to H36M joints.
-    Efficiently processes variable-length sequences using temporal concatenation and frame-budgeted GPU chunks.
-    Accepts either lists of variable-length sequence tensors or a fixed 4D tensor (Batch, Time, Joints, D).
+    """Maps SMPL poses and root translations to H36M joint positions, in chunks of frames.
+
+    Args:
+        pose_tensor: List of per-sequence pose tensors of different lengths, or one tensor (B, T, J, D).
+        trans: Root translations matching `pose_tensor`.
+        smpl_model: SMPL body model.
+        h36m_regressor: SMPL vertices to H36M joints regressor.
+        device: Device to run on.
+        chunk_frames: Maximum number of frames per forward pass of the SMPL model.
     """
     is_ragged = isinstance(pose_tensor, (list, tuple))
 
@@ -187,7 +173,9 @@ def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, devi
 
     dim = pose_flat.shape[-1]
     if dim == 6:
-        smpl_pose_flat = torch.as_tensor(convert_6d_to_3d_axis_angle_smpl(pose_flat), dtype=torch.float32, device=device)
+        smpl_pose_flat = torch.as_tensor(
+            convert_6d_to_3d_axis_angle_smpl(pose_flat), dtype=torch.float32, device=device
+        )
     elif dim == 3:
         smpl_pose_flat = pose_flat.to(device)
     else:
@@ -213,10 +201,17 @@ def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, devi
         # Full fp32 even when called under bf16 autocast (e.g. inside Lightning validation_step):
         # bf16 joints are too coarse for gait features and .numpy() does not support bfloat16
         with torch.no_grad(), torch.autocast(device_type=torch.device(device).type, enabled=False):
-            out = smpl_model(betas=betas, body_pose=body_pose, global_orient=global_orient,
-                             jaw_pose=zero_pose, leye_pose=zero_pose, reye_pose=zero_pose,
-                             left_hand_pose=zero_hand, right_hand_pose=zero_hand,
-                             expression=betas)
+            out = smpl_model(
+                betas=betas,
+                body_pose=body_pose,
+                global_orient=global_orient,
+                jaw_pose=zero_pose,
+                leye_pose=zero_pose,
+                reye_pose=zero_pose,
+                left_hand_pose=zero_hand,
+                right_hand_pose=zero_hand,
+                expression=betas,
+            )
 
             vertices_world = out.vertices + t_sub[:, None, :]
             h36m_joints = vertices2joints(h36m_regressor, vertices_world)

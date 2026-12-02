@@ -27,7 +27,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wasserstein_distance
 
-from thesis.experiments.analysis.foundation_check import COLORS_RQ1, RQ1_DIR, SEV_FEATURES, STRATA_RQ1, load
+from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, load
+from thesis.experiments.analysis.walker_plots import COLORS_RQ1, STRATA_RQ1
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"

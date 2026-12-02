@@ -68,7 +68,7 @@ training:
 
   # Loss
   alpha_trans: 0.50                   # translation vs pose
-  alpha_label: 0.05                   # CTMC label vs motion (joint model only)
+  alpha_label: 0.005                  # CTMC label vs motion (joint model only)
   pose_loss_scale: 1.0
   mag_loss_weight: 0.0
   kinematic_pose_weights: true        # joint-importance weighted pose loss

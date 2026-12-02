@@ -1,32 +1,30 @@
-"""
-You can execute this script directly from your normal Python 3.9 environment:
-    python -m thesis.utils.render_smpl_with_blender \
-        --pkl_path "thesis/data/processed/JointModel-MLP-Baseline/SMPL/ground_truth.pkl" \
-        --sequence_key "gt_000" \
-        --frame_idx 15 \
-        --output_path "thesis/visualizations/gt_000_frame15.png"
+"""Renders SMPL meshes with Blender (headless), as a single frame, a full sequence or a trail of all frames.
 
-    # Render a full sequence:
-    python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000"
-    
-    # Render a single frame:
-    python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000" --frame_idx 15
+Run it from a normal Python 3.9 environment. The script computes the mesh vertices with the SMPL model and then
+starts Blender as a subprocess, which runs the same script inside Blender's own Python to render the images.
 
-It automatically detects if it is running in standard Python or Blender Python 
-and routes the execution accordingly.
+Usage (from the repository root):
+  python -m thesis.src.utils.rendering.render_smpl_with_blender --pkl_path PKL --sequence_key gt_000
+      --frame_idx 15 --output_path thesis/visualizations/gt_000_frame15.png
+  python -m thesis.src.utils.rendering.render_smpl_with_blender --pkl_path PKL --sequence_key gt_000
+
+Blender must be installed; `--blender` gives its executable (default: `blender`). The rest of the repository
+does not need it.
 """
 
-import sys
 import argparse
-import subprocess
-import numpy as np
 import math
+import subprocess
+import sys
 from pathlib import Path
+
+import numpy as np
 
 # If bpy imports successfully, we are running inside Blender's embedded Python.
 # If it fails, we are in the normal Python 3.9 environment.
 try:
     import bpy
+
     INSIDE_BLENDER = True
 except ImportError:
     INSIDE_BLENDER = False
@@ -36,42 +34,72 @@ def parse_arguments(inside_blender=False):
     """Parses arguments depending on execution context."""
     if inside_blender:
         # Blender passes its own arguments; slice only the ones after '--'
-        argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+        argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     else:
         argv = sys.argv[1:]
 
     parser = argparse.ArgumentParser(description="Headless Blender SMPL Renderer")
-    
+
     # Dataset and Sequence Selectors (Python phase)
-    parser.add_argument("--pkl_path", type=str, 
-                        default="thesis/data/processed/JointModel-MLP-Baseline/SMPL/ground_truth.pkl", 
-                        help="Path to the SMPL dataset .pkl file")
-    parser.add_argument("--sequence_key", type=str, default="gt_000", 
-                        help="Name or index of sequence to render (e.g., 'gt_000', 'gen_001', 'seq_000')")
-    parser.add_argument("--frame_idx", type=int, default=None, 
-                        help="Specific frame to render. If None, renders the entire sequence.")
-    
+    parser.add_argument(
+        "--pkl_path",
+        type=str,
+        default="thesis/data/processed/JointModel-MLP-Baseline/SMPL/ground_truth.pkl",
+        help="Path to the SMPL dataset .pkl file",
+    )
+    parser.add_argument(
+        "--sequence_key",
+        type=str,
+        default="gt_000",
+        help="Name or index of sequence to render (e.g., 'gt_000', 'gen_001', 'seq_000')",
+    )
+    parser.add_argument(
+        "--frame_idx", type=int, default=None, help="Specific frame to render. If None, renders the entire sequence."
+    )
+
     # Model and Mesh Assets
-    parser.add_argument("--smpl_model_path", type=str, 
-                        default="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl", 
-                        help="Path to neutral SMPL body model")
-    parser.add_argument("--faces_path", type=str, 
-                        default="thesis/data/care_pd_preprocessing/smpl_faces.npy", 
-                        help="Path to SMPL topological faces .npy file")
-    
+    parser.add_argument(
+        "--smpl_model_path",
+        type=str,
+        default="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl",
+        help="Path to neutral SMPL body model",
+    )
+    parser.add_argument(
+        "--faces_path",
+        type=str,
+        default="thesis/data/care_pd_preprocessing/smpl_faces.npy",
+        help="Path to SMPL topological faces .npy file",
+    )
+
     # Render Settings
-    parser.add_argument("--model_name", type=str, default="JointModel-MLP-Baseline",
-                        help="Model directory name under thesis/visualizations")
-    parser.add_argument("--output_path", type=str, default=None, 
-                        help="Direct file output path (overrides model_name / rendered_smpl folder if set)")
-    parser.add_argument("--resolution", type=int, default=500, 
-                        help="Square resolution of the output image")
-    parser.add_argument("--render_engine", type=str, default="CYCLES", choices=["CYCLES", "BLENDER_EEVEE"], 
-                        help="Blender render engine to use")
-    
+    parser.add_argument(
+        "--model_name",
+        type=str,
+        default="JointModel-MLP-Baseline",
+        help="Model directory name under thesis/visualizations",
+    )
+    parser.add_argument(
+        "--output_path",
+        type=str,
+        default=None,
+        help="Direct file output path (overrides model_name / rendered_smpl folder if set)",
+    )
+    parser.add_argument("--resolution", type=int, default=500, help="Square resolution of the output image")
+    parser.add_argument(
+        "--render_engine",
+        type=str,
+        default="CYCLES",
+        choices=["CYCLES", "BLENDER_EEVEE"],
+        help="Blender render engine to use",
+    )
+
     # Trail mode: all frames of --vertices_npy as copies in one scene, one still (side view, orthographic camera)
-    parser.add_argument("--vertices_npy", type=str, default=None,
-                        help="Precomputed (T, 6890, 3) vertices (SMPL coordinates, y up); skips the pkl and SMPL")
+    parser.add_argument(
+        "--vertices_npy",
+        type=str,
+        default=None,
+        help="Precomputed (T, 6890, 3) vertices (SMPL coordinates, y up); skips the pkl and SMPL",
+    )
     parser.add_argument("--trail", action="store_true", help="Render all frames together in one still")
     parser.add_argument("--color", type=str, default="#d9991f", help="Trail colour (hex); earlier frames lighter")
     parser.add_argument("--ortho_scale", type=float, default=7.0, help="Trail: metres covered horizontally")
@@ -82,12 +110,22 @@ def parse_arguments(inside_blender=False):
 
     # Internal Bridge (Blender phase)
     parser.add_argument("--blender", type=str, default="blender", help="Blender executable")
-    parser.add_argument("--temp_vertices_path", type=str, default="temp_blender_vertices.npy", 
-                        help="Internal bridge path for computed 3D vertices")
+    parser.add_argument(
+        "--temp_vertices_path",
+        type=str,
+        default="temp_blender_vertices.npy",
+        help="Internal bridge path for computed 3D vertices",
+    )
 
     return parser.parse_args(argv)
 
+
 def find_sequence_in_pkl(pkl_data, sequence_key):
+    """Finds a sequence by key in the nested {patient: {walk: data}} dict.
+
+    Returns:
+        Tuple (sequence data, resolved key "<patient>__<walk>").
+    """
     if "__" in sequence_key:
         subj, walk = sequence_key.split("__", 1)
         if subj in pkl_data and walk in pkl_data[subj]:
@@ -97,7 +135,7 @@ def find_sequence_in_pkl(pkl_data, sequence_key):
         if isinstance(walks, dict):
             if sequence_key in walks:
                 return walks[sequence_key], f"{subj}__{sequence_key}"
-            
+
             idx_str = sequence_key.split("_")[-1]
             for walk_k in walks.keys():
                 if walk_k.endswith(f"_{idx_str}") or walk_k == sequence_key:
@@ -107,6 +145,7 @@ def find_sequence_in_pkl(pkl_data, sequence_key):
 
 
 def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None):
+    """Runs the SMPL model on a sequence and returns the mesh vertices."""
     import torch
     from smplx.body_models import SMPL
 
@@ -129,9 +168,7 @@ def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None)
 
     with torch.no_grad():
         out = smpl(
-            betas=betas_t.to(device),
-            body_pose=pose_t[:, 3:72].to(device),
-            global_orient=pose_t[:, :3].to(device)
+            betas=betas_t.to(device), body_pose=pose_t[:, 3:72].to(device), global_orient=pose_t[:, :3].to(device)
         )
         vertices = (out.vertices + trans_t.to(device)[:, None, :]).cpu().numpy()
 
@@ -144,6 +181,7 @@ def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None)
 
 
 def trigger_blender_subprocess(args):
+    """Computes the mesh vertices, stores them in a temporary file and runs Blender on them."""
     import joblib
 
     if args.vertices_npy is not None:
@@ -171,17 +209,35 @@ def trigger_blender_subprocess(args):
         out_file = (out_dir / f"{resolved_key}.png").resolve()
 
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    
+
     cmd = [
-        args.blender, "--background", "--python", Path(__file__).resolve().as_posix(), "--",
-        "--temp_vertices_path", temp_vert_path.as_posix(),
-        "--faces_path", Path(args.faces_path).resolve().as_posix(),
-        "--output_path", out_file.as_posix(),
-        "--sequence_key", resolved_key,
-        "--render_engine", args.render_engine,
-        "--resolution", str(args.resolution),
-        "--color", args.color, "--ortho_scale", str(args.ortho_scale), "--center_x", str(args.center_x),
-        "--aspect", str(args.aspect), "--samples", str(args.samples)
+        args.blender,
+        "--background",
+        "--python",
+        Path(__file__).resolve().as_posix(),
+        "--",
+        "--temp_vertices_path",
+        temp_vert_path.as_posix(),
+        "--faces_path",
+        Path(args.faces_path).resolve().as_posix(),
+        "--output_path",
+        out_file.as_posix(),
+        "--sequence_key",
+        resolved_key,
+        "--render_engine",
+        args.render_engine,
+        "--resolution",
+        str(args.resolution),
+        "--color",
+        args.color,
+        "--ortho_scale",
+        str(args.ortho_scale),
+        "--center_x",
+        str(args.center_x),
+        "--aspect",
+        str(args.aspect),
+        "--samples",
+        str(args.samples),
     ]
     if args.trail:
         cmd.append("--trail")
@@ -190,26 +246,28 @@ def trigger_blender_subprocess(args):
     if args.frame_idx is not None:
         cmd.extend(["--frame_idx", str(args.frame_idx)])
 
-    print(f"\n[Python 3.9] Triggering Blender Subprocess...")
+    print("\n[Python 3.9] Triggering Blender Subprocess...")
     try:
         subprocess.run(cmd, check=True)
-        print(f"\n[Python 3.9] Render Process Complete!")
+        print("\n[Python 3.9] Render Process Complete!")
     except subprocess.CalledProcessError as e:
         print(f"\n[Python 3.9] ERROR: Blender process failed with exit code {e.returncode}")
     finally:
         if temp_vert_path.exists():
             temp_vert_path.unlink()
 
-# blender python logic 
+
+# blender python logic
 def setup_blender_scene(resolution, engine):
+    """Resets Blender to an empty scene with the given resolution and render engine."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     bpy.context.scene.render.engine = engine
     bpy.context.scene.render.resolution_x = resolution
     bpy.context.scene.render.resolution_y = resolution
     bpy.context.scene.render.film_transparent = False
-    bpy.context.scene.render.image_settings.file_format = 'PNG'
-    bpy.context.scene.render.image_settings.color_mode = 'RGBA'
+    bpy.context.scene.render.image_settings.file_format = "PNG"
+    bpy.context.scene.render.image_settings.color_mode = "RGBA"
 
     # FIXED CAMERA: Pulled back and up to capture the whole head
     bpy.ops.object.camera_add(location=(3.5, -3.5, 3.0))
@@ -239,7 +297,9 @@ def setup_blender_scene(resolution, engine):
 
     return camera
 
+
 def create_mld_golden_material():
+    """Creates the golden material that the body mesh is rendered with."""
     mat = bpy.data.materials.new(name="GoldenSMPL")
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
@@ -248,7 +308,9 @@ def create_mld_golden_material():
     bsdf.inputs["Metallic"].default_value = 0.15
     return mat
 
+
 def build_smpl_mesh(vertices, faces, name="SMPL_Character"):
+    """Creates a smooth-shaded Blender mesh object from vertices and faces."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
@@ -258,15 +320,20 @@ def build_smpl_mesh(vertices, faces, name="SMPL_Character"):
         poly.use_smooth = True
     return obj
 
+
 def hex_to_linear(hex_color):
-    rgb = [int(hex_color.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-    return [c ** 2.2 for c in rgb]
+    """Converts a hex colour such as '#c8c7c2' to linear RGB, the colour space of Blender materials."""
+    rgb = [int(hex_color.lstrip("#")[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    return [c**2.2 for c in rgb]
 
 
 def render_trail(args, vertices_array, faces):
-    """All frames as copies in one scene: walking direction = SMPL x, height = SMPL y (floor at 0), sideways = SMPL z.
-    Orthographic camera from the side, slightly from above, with a fixed scale so that rows rendered with the same
-    ortho_scale / center_x share one distance scale."""
+    """Renders all frames as copies in one scene: a still image of the whole walk.
+
+    Walking direction is the SMPL x axis, height y (floor at 0), sideways z. The camera is orthographic, from the
+    side and slightly above, with a fixed scale, so that rows rendered with the same `ortho_scale` and `center_x`
+    share one distance scale.
+    """
     scene = bpy.context.scene
     scene.render.resolution_y = int(round(args.resolution / args.aspect))
     if args.render_engine == "CYCLES":
@@ -306,7 +373,7 @@ def render_trail(args, vertices_array, faces):
         mat = bpy.data.materials.new(name=f"Trail_{i:02d}")
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes["Principled BSDF"]
-        w = 0.5 * (1 - i / max(n - 1, 1))                          # earlier copies mixed towards white
+        w = 0.5 * (1 - i / max(n - 1, 1))  # earlier copies mixed towards white
         bsdf.inputs["Base Color"].default_value = (*(base * (1 - w) + w), 1.0)
         bsdf.inputs["Roughness"].default_value = 0.5
         obj.data.materials.append(mat)
@@ -318,9 +385,10 @@ def render_trail(args, vertices_array, faces):
 
 
 def main_blender(args):
+    """Entry point inside Blender: builds the scene from the vertices file and renders it."""
     print(f"\n[Blender] Processing scene for: {args.sequence_key}")
 
-    vertices_array = np.load(args.temp_vertices_path) # Shape: (T, 6893, 3)
+    vertices_array = np.load(args.temp_vertices_path)  # Shape: (T, 6893, 3)
     faces = np.load(args.faces_path)
     num_frames = vertices_array.shape[0]
 
@@ -337,7 +405,7 @@ def main_blender(args):
     camera.location.x = center_x + 4.5
     camera.location.y = center_y - 4.5
     camera.location.z = 3.5
-    
+
     # Initialize the mesh using the first frame
     character_obj = build_smpl_mesh(vertices_array[0], faces)
     character_obj.data.materials.append(create_mld_golden_material())
@@ -347,7 +415,7 @@ def main_blender(args):
     for t in range(num_frames):
         character_obj.data.vertices.foreach_set("co", vertices_array[t].flatten())
         character_obj.data.update()
-        
+
         # Reset transforms, orient Z-up, update View Layer
         character_obj.rotation_euler = (math.radians(90), 0, 0)
         character_obj.location.z = -np.min(vertices_array[t, :, 1])
@@ -359,7 +427,7 @@ def main_blender(args):
             bpy.context.scene.render.filepath = frame_path.as_posix()
 
         bpy.ops.render.render(write_still=True)
-        print(f"[Blender] Rendered frame {t+1}/{num_frames} -> {bpy.context.scene.render.filepath}")
+        print(f"[Blender] Rendered frame {t + 1}/{num_frames} -> {bpy.context.scene.render.filepath}")
 
 
 if __name__ == "__main__":

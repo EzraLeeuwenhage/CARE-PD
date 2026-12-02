@@ -13,26 +13,37 @@ Usage:  python -m thesis.experiments.analysis.network_figure
 """
 
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Rectangle, Circle
+from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK, INK2, MUTED, ORANGE, SURFACE
 from thesis.experiments.common import results_dir
 
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-BLUE, BLUE_L, ORANGE, ORANGE_L, OBS = "#2a78d6", "#d6e6f8", "#eb6834", "#fbe3d8", "#c9c8c2"
+BLUE_L, ORANGE_L, OBS = "#d6e6f8", "#fbe3d8", "#c9c8c2"
 FS = 6.3
 
 
 def box(ax, x, y, w, h, text, ec=INK2, fc="white", lw=0.8, fs=FS, color=INK, bold=False):
-    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.08",
-                                ec=ec, fc=fc, lw=lw))
-    ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fs, color=color,
-            fontweight="bold" if bold else "normal", linespacing=1.25)
+    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.08", ec=ec, fc=fc, lw=lw))
+    ax.text(
+        x + w / 2,
+        y + h / 2,
+        text,
+        ha="center",
+        va="center",
+        fontsize=fs,
+        color=color,
+        fontweight="bold" if bold else "normal",
+        linespacing=1.25,
+    )
 
 
 def arrow(ax, x0, y0, x1, y1, color=INK2, lw=0.8, style="-|>", ls="-"):
-    ax.annotate("", xy=(x1, y1), xytext=(x0, y0),
-                arrowprops=dict(arrowstyle=style, color=color, lw=lw, ls=ls, shrinkA=0, shrinkB=0,
-                                mutation_scale=7))
+    ax.annotate(
+        "",
+        xy=(x1, y1),
+        xytext=(x0, y0),
+        arrowprops=dict(arrowstyle=style, color=color, lw=lw, ls=ls, shrinkA=0, shrinkB=0, mutation_scale=7),
+    )
 
 
 def plus(ax, x, y, r=0.17):
@@ -57,10 +68,8 @@ def token_grid(ax, x0, y_top, mode, cols=22, rows=25, c=0.075, n_obs=3, n_pad=4)
     w, h = cols * c, rows * c
     # root token row marker
     ax.add_patch(Rectangle((x0, y_top - h), w, c, fc="none", ec=INK2, lw=0.6))
-    ax.text(x0 + w / 2, y_top - h - 0.08, r"frames $\rightarrow$", ha="center", va="top", fontsize=FS - 1,
-            color=INK2)
-    ax.text(x0 - 0.1, y_top - h / 2, "tokens", ha="right", va="center", rotation=90,
-            fontsize=FS - 1, color=INK2)
+    ax.text(x0 + w / 2, y_top - h - 0.08, r"frames $\rightarrow$", ha="center", va="top", fontsize=FS - 1, color=INK2)
+    ax.text(x0 - 0.1, y_top - h / 2, "tokens", ha="right", va="center", rotation=90, fontsize=FS - 1, color=INK2)
     return x0, y_top - h, w, h
 
 
@@ -73,7 +82,7 @@ def main():
 
     # ---------------------------------------------------------------- (a) the network
     ax.text(0.2, 10.05, "(a) Network", fontsize=FS + 1.5, color=INK, fontweight="bold", va="center")
-    px, pw = 2.75, 3.95                      # pipeline column
+    px, pw = 2.75, 3.95  # pipeline column
     cx = px + pw / 2
 
     # input: observed frames, continuation, padding
@@ -81,27 +90,49 @@ def main():
     x0 = cx - (n_obs + n_gen + n_pad) * c / 2
     for i in range(n_obs + n_gen + n_pad):
         fc = OBS if i < n_obs else (BLUE_L if i < n_obs + n_gen else "white")
-        ax.add_patch(Rectangle((x0 + i * c, 9.35), c, 0.32, fc=fc, ec=GRID if i < n_obs + n_gen else MUTED,
-                               lw=0.4, hatch="/////" if i >= n_obs + n_gen else None))
+        ax.add_patch(
+            Rectangle(
+                (x0 + i * c, 9.35),
+                c,
+                0.32,
+                fc=fc,
+                ec=GRID if i < n_obs + n_gen else MUTED,
+                lw=0.4,
+                hatch="/////" if i >= n_obs + n_gen else None,
+            )
+        )
     ax.text(x0 + n_obs * c / 2, 9.75, "observed", ha="center", va="bottom", fontsize=FS - 1, color=INK2)
-    ax.text(x0 + (n_obs + n_gen / 2) * c, 9.75, "continuation", ha="center", va="bottom", fontsize=FS - 1,
-            color=INK2)
-    ax.text(x0 + (n_obs + n_gen + n_pad / 2) * c, 9.75, "padding", ha="center", va="bottom", fontsize=FS - 1,
-            color=INK2)
-    ax.text(cx, 9.2, r"frame $f$:  $\mathbf{x}^f_\tau = (\vec{\omega}^{\,f}_0, \dots, \vec{\omega}^{\,f}_{23},"
-                     r" \dot{\mathbf{r}}^f)^\top$",
-            ha="center", va="top", fontsize=FS + 0.5, color=INK)
+    ax.text(x0 + (n_obs + n_gen / 2) * c, 9.75, "continuation", ha="center", va="bottom", fontsize=FS - 1, color=INK2)
+    ax.text(
+        x0 + (n_obs + n_gen + n_pad / 2) * c, 9.75, "padding", ha="center", va="bottom", fontsize=FS - 1, color=INK2
+    )
+    ax.text(
+        cx,
+        9.2,
+        r"frame $f$:  $\mathbf{x}^f_\tau = (\vec{\omega}^{\,f}_0, \dots, \vec{\omega}^{\,f}_{23},"
+        r" \dot{\mathbf{r}}^f)^\top$",
+        ha="center",
+        va="top",
+        fontsize=FS + 0.5,
+        color=INK,
+    )
 
     arrow(ax, cx, 8.8, cx, 8.55)
-    box(ax, px, 7.85, pw, 0.7, "lin. proj. per joint and for the root\n"
-                               r"$\rightarrow$ 25 tokens $\times$ 256 per frame")
+    box(
+        ax,
+        px,
+        7.85,
+        pw,
+        0.7,
+        "lin. proj. per joint and for the root\n"
+        r"$\rightarrow$ 25 tokens $\times$ 256 per frame",
+    )
     arrow(ax, cx, 7.85, cx, 7.6)
     box(ax, px, 6.9, pw, 0.7, "+ emb.: token, frame,\nobserved / generated")
     arrow(ax, cx, 6.9, cx, 6.6)
     bx0, by0, bw, bh = px, 5.0, pw, 1.6
     box(ax, bx0, by0, bw, bh, "factored attention\nblock", ec=ORANGE, fc=ORANGE_L, lw=1.4, fs=FS + 0.5, bold=True)
-    ax.text(bx0 + bw + 0.12, by0 + bh / 2, r"$\times 4$", fontsize=FS + 2, color=ORANGE, va="center",
-            fontweight="bold")
+    ax.text(bx0 + bw + 0.12, by0 + bh / 2, r"$\times 4$", fontsize=FS + 2, color=ORANGE, va="center", fontweight="bold")
     arrow(ax, cx, 5.0, cx, 4.7)
     box(ax, px, 4.15, pw, 0.55, "layer norm")
     # output heads: one linear head shared by the 24 joint tokens, one for the root token (both zero-initialized)
@@ -113,10 +144,18 @@ def main():
     box(ax, rx, 2.9, rw, 0.95, "root token:\nlin. head\n(zero init.)")
     arrow(ax, jx + jw / 2, 2.9, jx + jw / 2, 2.6)
     arrow(ax, rx + rw / 2, 2.9, rx + rw / 2, 2.6)
-    ax.text(jx + jw / 2, 2.55, r"$\mathbf{v}^{\theta,f}_0, \dots, \mathbf{v}^{\theta,f}_{23}$", ha="center",
-            va="top", fontsize=FS + 0.5, color=INK)
-    ax.text(rx + rw / 2, 2.55, r"$\mathbf{v}^{\theta,f}_\mathrm{root}$", ha="center", va="top", fontsize=FS + 0.5,
-            color=INK)
+    ax.text(
+        jx + jw / 2,
+        2.55,
+        r"$\mathbf{v}^{\theta,f}_0, \dots, \mathbf{v}^{\theta,f}_{23}$",
+        ha="center",
+        va="top",
+        fontsize=FS + 0.5,
+        color=INK,
+    )
+    ax.text(
+        rx + rw / 2, 2.55, r"$\mathbf{v}^{\theta,f}_\mathrm{root}$", ha="center", va="top", fontsize=FS + 0.5, color=INK
+    )
     ax.text(cx, 2.05, "flow velocity of every coordinate", ha="center", va="top", fontsize=FS - 0.5, color=INK2)
 
     # conditioning vector w
@@ -131,15 +170,14 @@ def main():
     ax.text((pxp + bx0) / 2 + 0.05, pyp + 0.08, r"$w$", ha="center", va="bottom", fontsize=FS + 2, color=BLUE)
 
     # ---------------------------------------------------------------- (b) one block
-    ax.text(7.75, 10.05, "(b) Factored attention block", fontsize=FS + 1.5, color=INK, fontweight="bold",
-            va="center")
+    ax.text(7.75, 10.05, "(b) Factored attention block", fontsize=FS + 1.5, color=INK, fontweight="bold", va="center")
     ox0, oy0, ow, oh = 7.75, 1.25, 3.75, 8.35
     ax.add_patch(Rectangle((ox0, oy0), ow, oh, fc="none", ec=ORANGE, lw=1.0, ls=(0, (4, 3))))
     # zoom lines from (a) to (b)
     for (xa, ya), (xb, yb) in (((bx0 + bw, by0 + bh), (ox0, oy0 + oh)), ((bx0 + bw, by0), (ox0, oy0))):
         ax.plot([xa + 0.65, xb], [ya, yb], color=ORANGE, lw=0.6, ls=(0, (2, 3)))
 
-    sx, sw = 8.4, 2.7                      # sublayer column inside the block
+    sx, sw = 8.4, 2.7  # sublayer column inside the block
     scx = sx + sw / 2
     ax.text(scx, 9.45, "tokens in", ha="center", va="center", fontsize=FS, color=INK2)
     sublayers = [
@@ -167,8 +205,11 @@ def main():
         if grid:
             gx, gy, gw, gh = token_grid(ax, 12.15, op_y + 1.55, grid)
             ax.plot([sx + sw + 0.2, gx - 0.4], [op_y + 0.38, gy + gh / 2], color=MUTED, lw=0.5, ls=(0, (1, 2)))
-            label = ("one frame: its 25 tokens\nattend to each other" if grid == "joints"
-                     else "one token: its frames attend\nto each other; padding masked")
+            label = (
+                "one frame: its 25 tokens\nattend to each other"
+                if grid == "joints"
+                else "one token: its frames attend\nto each other; padding masked"
+            )
             ax.text(gx + gw / 2, gy - 0.28, label, ha="center", va="top", fontsize=FS - 1, color=INK2)
         y_in = add_y - 0.17
     ax.text(scx, 1.45, "tokens out", ha="center", va="center", fontsize=FS, color=INK2)
@@ -176,11 +217,13 @@ def main():
 
     # legend for the grids
     lx = 12.15
-    for i, (fc, hatch, lab) in enumerate(((OBS, None, "observed frame"), (BLUE_L, None, "generated frame"),
-                                          ("white", "/////", "padding"))):
+    for i, (fc, hatch, lab) in enumerate(
+        ((OBS, None, "observed frame"), (BLUE_L, None, "generated frame"), ("white", "/////", "padding"))
+    ):
         ly = 3.2 - i * 0.28
-        ax.add_patch(Rectangle((lx, ly - 0.06), 0.13, 0.13, fc=fc, ec=GRID if not hatch else MUTED, lw=0.4,
-                               hatch=hatch))
+        ax.add_patch(
+            Rectangle((lx, ly - 0.06), 0.13, 0.13, fc=fc, ec=GRID if not hatch else MUTED, lw=0.4, hatch=hatch)
+        )
         ax.text(lx + 0.22, ly, lab, va="center", fontsize=FS - 0.5, color=INK2)
 
     out = results_dir("network_figure")

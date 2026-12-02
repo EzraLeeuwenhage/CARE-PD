@@ -12,7 +12,8 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, normalize_clip_key
+from thesis.src.data_splits import normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
 from thesis.src.utils.pipeline_utils import load_config
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"

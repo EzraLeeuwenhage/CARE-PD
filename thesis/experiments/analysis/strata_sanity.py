@@ -17,7 +17,8 @@ import json
 import matplotlib.pyplot as plt
 import numpy as np
 
-from thesis.experiments.analysis.dataset_overview import DISPLAY, STRATA, STRATA_COLORS
+from thesis.src.walking_strata import REPORT_NAMES as DISPLAY
+from thesis.experiments.analysis.dataset_overview import STRATA, STRATA_COLORS
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, repo_path, results_dir
 from thesis.src import walking_strata as ws
 

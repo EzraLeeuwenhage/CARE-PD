@@ -53,7 +53,7 @@ def prefix_speed(abs_trans, prefix_len):
 
 def data_posterior(train_ds, prefix_len):
     """P(class 3 | still prefix) over the training windows, raw (unique windows) and as seen in training (oversampled)."""
-    from thesis.src.dataloader import normalize_clip_key
+    from thesis.src.data_splits import normalize_clip_key
     mult = Counter(train_ds.window_indices)
     still = {"raw": [0, 0], "oversampled": [0, 0]}  # [n still, n still and class 3]
     for (key, start), m in mult.items():

@@ -1,14 +1,27 @@
-import os
+"""Gait features of walks in H36M format: heel strikes, step length, walking speed, cadence and ankle clearance."""
 
-import torch
-import numpy as np
-from scipy.signal import find_peaks
-import pickle
 import json
+import os
+import pickle
 from pathlib import Path
+
+import numpy as np
+import torch
+from scipy.signal import find_peaks
 
 
 class H36MEvaluator:
+    """Computes gait features from sequences of the 17 H36M joints.
+
+    The features are the keys of `metric_keys`. Heel strikes are detected on the ankles first, then step length,
+    walking speeds, cadence and ankle clearance follow from them.
+
+    Args:
+        fps: Frame rate of the sequences.
+        min_z_travel: Sequences whose pelvis moves forward less than this many metres get NaN gait features.
+        num_workers: Number of parallel workers.
+    """
+
     def __init__(self, fps=30, min_z_travel=0.0, num_workers=4):
         self.fps = fps
         self.min_z_travel = min_z_travel
@@ -22,11 +35,17 @@ class H36MEvaluator:
         self.R_WRIST = 16
         self.L_SHOULDER = 11
         self.R_SHOULDER = 14
-        
+
         self.metric_keys = [
-            "sequence_length", "floating", "mean_stance_displacement",
-            "mean_step_length", "mean_active_walking_speed", "mean_global_walking_speed",
-            "mean_cadence", "max_ankle_clearance", "mean_emos"
+            "sequence_length",
+            "floating",
+            "mean_stance_displacement",
+            "mean_step_length",
+            "mean_active_walking_speed",
+            "mean_global_walking_speed",
+            "mean_cadence",
+            "max_ankle_clearance",
+            "mean_emos",
         ]
         self.nan_metrics = self.metric_keys.copy()
         self.nan_metrics.remove("sequence_length")
@@ -35,10 +54,10 @@ class H36MEvaluator:
         self.MIN_FRAMES_BETWEEN_STEPS = 1
 
     def _load_dataset(self, filepath):
-        """Loads flat sequence dictionary from .npz or .pkl"""        
+        """Loads a flat sequence dictionary from an .npz or .pkl file."""
         data = np.load(filepath, allow_pickle=True)
-        if hasattr(data, 'files') and len(data.files) == 1 and data.files[0] == 'arr_0':
-            data = data['arr_0'].item()
+        if hasattr(data, "files") and len(data.files) == 1 and data.files[0] == "arr_0":
+            data = data["arr_0"].item()
         else:
             # Reconstruct dictionary from npz keys
             data = {k: np.array(data[k]) for k in data.files}
@@ -47,29 +66,29 @@ class H36MEvaluator:
     def _get_severity_class_subsets(self, data, key_to_severity):
         """Groups sequences by severity using the labels registry."""
         subsets = {}
-        
+
         for clip_id, tensor in data.items():
             # Handle generated data naming vs true data naming
-            base_key = clip_id.split('_down')[0] if '_down' in clip_id else clip_id
-            base_key = base_key.replace('generated_walk_', '')
-            
+            base_key = clip_id.split("_down")[0] if "_down" in clip_id else clip_id
+            base_key = base_key.replace("generated_walk_", "")
+
             if base_key in key_to_severity:
                 score = int(key_to_severity[base_key])
             else:
                 print(f"Warning: Could not resolve severity for clip '{clip_id}' (base key: '{base_key}'). Skipping.")
-                continue # Skip if label has no score
-                
+                continue  # Skip if label has no score
+
             if score not in subsets:
                 subsets[score] = []
-                
+
             # Store both the clip_id and the tensor as a tuple
             subsets[score].append((clip_id, tensor))
-            
+
         return subsets
-    
+
     def detect_heel_stikes(self, seq):
         """Detects heel strikes in motion sequence.
-        
+
         Uses base theory of Zeni et al. 2008 (M1).
         Use velocity thresholding by Bonci et al. 2022 (M7) for frame 0 strike detection.
         Returns: list of tuples (frame_idx, joint_idx) of detected strikes.
@@ -106,7 +125,7 @@ class H36MEvaluator:
         # Only register the most forward foot if both happen to be planted
         l_planted = l_ankle_v[0] < v_thresh and seq[0, self.L_ANKLE, 1] < 0.05
         r_planted = r_ankle_v[0] < v_thresh and seq[0, self.R_ANKLE, 1] < 0.05
-        
+
         if l_planted and r_planted:
             if l_ap_dist[0] > r_ap_dist[0]:
                 l_strikes.insert(0, 0)
@@ -118,31 +137,32 @@ class H36MEvaluator:
             r_strikes.insert(0, 0)
 
         # Combine and sort chronologically, preserving the joint identifier
-        raw_strikes = sorted([(f, self.L_ANKLE) for f in l_strikes] + 
-                             [(f, self.R_ANKLE) for f in r_strikes], key=lambda x: x[0])
+        raw_strikes = sorted(
+            [(f, self.L_ANKLE) for f in l_strikes] + [(f, self.R_ANKLE) for f in r_strikes], key=lambda x: x[0]
+        )
 
         if not raw_strikes:
             return []
 
         # Score candidate heel strikes on methods from Zeni et al. 2008 or Bonci et al. 2022
         def score_candidate(frame, leg):
-            """
-            Scores a candidate heel strike. Higher is better.
-            Currently purely spatial (M1): favors the furthest forward foot.
-            Future: can subtract velocity or Y-coordinate to penalize mid-air/moving feet.
+            """Scores a candidate heel strike, higher is better.
+
+            Currently purely spatial: favours the foot that is furthest forward. It could also subtract velocity or
+            height to penalise a foot that is moving or in the air.
             """
             ap_dist = l_ap_dist[frame] if leg == self.L_ANKLE else r_ap_dist[frame]
             return ap_dist
 
         final_strikes = []
-        
+
         for frame, leg in raw_strikes:
             if not final_strikes:
                 final_strikes.append((frame, leg))
                 continue
-                
+
             prev_frame, prev_leg = final_strikes[-1]
-            
+
             if leg == prev_leg:
                 # Still same leg, keep updating strike if new candidate is better
                 if score_candidate(frame, leg) > score_candidate(prev_frame, prev_leg):
@@ -158,13 +178,13 @@ class H36MEvaluator:
                     if new_strike_is_better:
                         # new candidate better, replace the last strike with the new strike
                         final_strikes.pop()
-                        
+
                         if not final_strikes:
                             # just add strike if list is empty
                             final_strikes.append((frame, leg))
                         else:
                             # if not, new strike and second-to-last strike are of same leg
-                            # compare these strikes and keep the better one 
+                            # compare these strikes and keep the better one
                             old_frame, old_leg = final_strikes[-1]
                             if score_candidate(frame, leg) > score_candidate(old_frame, old_leg):
                                 final_strikes[-1] = (frame, leg)
@@ -172,9 +192,9 @@ class H36MEvaluator:
         return final_strikes
 
     def _extract_sequence_metrics(self, seq_tensor, clip_id="Unknown"):
-        """
-        Extracts the gait metrics in `metric_keys` + sequence length for a single sequence.
-        Assumes seq_tensor shape is (T, 17, 3) and values are in meters.
+        """Extracts the gait metrics in `metric_keys` and the sequence length of one sequence.
+
+        Assumes `seq_tensor` has shape (T, 17, 3) and values in metres.
         """
         if torch.is_tensor(seq_tensor):
             seq = seq_tensor.detach().cpu().numpy()
@@ -196,7 +216,10 @@ class H36MEvaluator:
         peaks_info = self.detect_heel_stikes(seq)
 
         if len(peaks_info) < 2:
-            print(f"  Warning: Sequence '{clip_id}' too short or no heel strikes detected (T={T}, peaks={len(peaks_info)}). Returning NaN metrics.")
+            print(
+                f"  Warning: Sequence '{clip_id}' too short or no heel strikes detected (T={T}, "
+                f"peaks={len(peaks_info)}). Returning NaN metrics."
+            )
             for m in self.nan_metrics:
                 metrics[m] = np.nan
 
@@ -214,11 +237,7 @@ class H36MEvaluator:
 
         for p, stance_idx in peaks_info:
             floats.append(seq[p, stance_idx, 1])
-            hs_info.append({
-                "frame": int(p),
-                "joint_idx": int(stance_idx),
-                "coord": seq[p, stance_idx, :].tolist()
-            })
+            hs_info.append({"frame": int(p), "joint_idx": int(stance_idx), "coord": seq[p, stance_idx, :].tolist()})
 
         metrics["floating"] = np.mean(floats)
         metrics["heel_strikes_info"] = hs_info
@@ -233,7 +252,7 @@ class H36MEvaluator:
         stance_displacements = []
 
         for i in range(1, len(peaks_info)):
-            start, prev_stance_idx = peaks_info[i-1]
+            start, prev_stance_idx = peaks_info[i - 1]
             end, curr_stance_idx = peaks_info[i]
 
             # Stance foot (/ankle) displacement
@@ -245,9 +264,9 @@ class H36MEvaluator:
             stance_displacements.append(displacement)
 
             # Step Length, horizontal distance between joints at moment of strike
-            step_length = np.linalg.norm(seq[end, self.L_ANKLE, [0,2]] - seq[end, self.R_ANKLE, [0,2]])
+            step_length = np.linalg.norm(seq[end, self.L_ANKLE, [0, 2]] - seq[end, self.R_ANKLE, [0, 2]])
             step_lengths.append(step_length)
-            
+
             # Absolute Ankle Clearance, swinging foot strikes ground at the end of interval
             clearance = np.max(seq[start:end, curr_stance_idx, 1])
             ankle_clearances.append(clearance)
@@ -261,7 +280,7 @@ class H36MEvaluator:
 
         # Global Sequence Speed (Path integral over all T frames)
         frame_disps = np.linalg.norm(np.diff(seq[:, self.PELVIS, :], axis=0), axis=-1)
-        metrics["mean_global_walking_speed"] = np.sum(frame_disps) / (T / self.fps) if T > 0 else 0.0        
+        metrics["mean_global_walking_speed"] = np.sum(frame_disps) / (T / self.fps) if T > 0 else 0.0
 
         # Walking Speed (m/s)
         first_strike, _ = peaks_info[0]
@@ -272,7 +291,7 @@ class H36MEvaluator:
 
         # Estimated Margin of Stability (eMoS) -> Medio-Lateral stability
         pelvis_x = seq[:, self.PELVIS, 0]
-        pelvis_y = np.mean(seq[:, self.PELVIS, 1]) 
+        pelvis_y = np.mean(seq[:, self.PELVIS, 1])
         pelvis_v_x = np.gradient(pelvis_x) * self.fps
 
         w0 = np.sqrt(9.81 / (pelvis_y + 1e-6))
@@ -283,16 +302,16 @@ class H36MEvaluator:
         # Extract eMoS specifically at Heel Strikes relative to the LEADING foot
         if len(peaks_info) > 1:
             for i in range(1, len(peaks_info)):
-                start, _ = peaks_info[i-1]
+                start, _ = peaks_info[i - 1]
                 end, leading_idx = peaks_info[i]
                 trailing_idx = self.R_ANKLE if leading_idx == self.L_ANKLE else self.L_ANKLE
-                
+
                 stance_x = seq[end, leading_idx, 0]
                 swing_x = seq[end, trailing_idx, 0]
-                
+
                 # Direction of instability (from trailing to leading foot) ensures lateral outward measurement
                 direction = np.sign(stance_x - swing_x)
-                
+
                 # Calculate MoS at the exact frame of heel strike
                 emos = (stance_x - xcom[end]) * direction
                 emos_at_strikes.append(emos)
@@ -317,7 +336,7 @@ class H36MEvaluator:
         for severity, seq_list in grouped_sequences.items():
             for clip_id, seq in seq_list:
                 tasks.append((severity, clip_id, seq))
-                
+
         print(f"  [H36MEvaluator] Processing {len(tasks)} sequences in parallel...")
         n_workers = min(self.num_workers if self.num_workers > 0 else 1, os.cpu_count() or 1)
         results = Parallel(n_jobs=n_workers, backend="loky")(
@@ -326,34 +345,34 @@ class H36MEvaluator:
 
         for (severity, clip_id, _), metrics in zip(tasks, results):
             heel_strikes_registry[clip_id] = metrics.pop("heel_strikes_info", [])
-            
+
             for k in self.metric_keys:
                 distributions[severity][k].append(metrics[k])
                 distributions["overall"][k].append(metrics[k])
-                    
+
         for group in distributions.keys():
             for k in self.metric_keys:
                 distributions[group][k] = np.array(distributions[group][k])
-                
+
         return distributions, heel_strikes_registry
 
     def process_dataset(self, filepath, labels_path):
         """Extracts metrics for all sequences from a disk file."""
         print(f"\nProcessing dataset: {filepath}")
-        with open(labels_path, "r") as f:
+        with open(labels_path) as f:
             key_to_severity = json.load(f)["key_to_severity"]
-            
+
         data = self._load_dataset(filepath)
         return self.evaluate_from_memory(data, key_to_severity)
 
     def evaluate_and_cache(self, npz_path, labels_path, cache_output_path, synthetic=False):
         """Process and save the raw distributions and heel strike markers to disk."""
         distributions, heel_strikes_registry = self.process_dataset(npz_path, labels_path)
-        
+
         out_path = Path(cache_output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        with open(out_path, 'wb') as f:
+
+        with open(out_path, "wb") as f:
             pickle.dump(distributions, f)
 
         if synthetic:
@@ -361,9 +380,9 @@ class H36MEvaluator:
         else:
             hs_out_path = Path(npz_path).parent / "gt_heel_strikes.json"
 
-        with open(hs_out_path, 'w') as f:
+        with open(hs_out_path, "w") as f:
             json.dump(heel_strikes_registry, f, indent=4)
-            
+
         print(f"[Evaluator] Saved evaluation distributions to: {cache_output_path}")
         print(f"[Evaluator] Saved heel strike detection data to: {hs_out_path}")
         return distributions
@@ -383,15 +402,12 @@ if __name__ == "__main__":
     print(f"Output path: {output_path}")
 
     ground_truth_distributions = evaluator.evaluate_and_cache(
-        npz_path=str(data_path),
-        labels_path=str(labels_path),
-        cache_output_path=str(output_path),
-        synthetic=False
+        npz_path=str(data_path), labels_path=str(labels_path), cache_output_path=str(output_path), synthetic=False
     )
 
     print("\n Ground Truth Extraction Complete!")
     for severity, metrics in ground_truth_distributions.items():
-        count = len(metrics['sequence_length'])
+        count = len(metrics["sequence_length"])
         print(f"  -> Class '{severity}': {count} valid sequences processed.")
 
     data_path = base_dir / "h36m" / "generated_3d_world.npz"
@@ -403,13 +419,10 @@ if __name__ == "__main__":
     print(f"Output path: {output_path}")
 
     generated_distributions = evaluator.evaluate_and_cache(
-        npz_path=str(data_path),
-        labels_path=str(labels_path),
-        cache_output_path=str(output_path),
-        synthetic=True
+        npz_path=str(data_path), labels_path=str(labels_path), cache_output_path=str(output_path), synthetic=True
     )
 
     print("\n Generated Data Extraction Complete!")
     for severity, metrics in generated_distributions.items():
-        count = len(metrics['sequence_length'])
+        count = len(metrics["sequence_length"])
         print(f"  -> Class '{severity}': {count} valid sequences processed.")

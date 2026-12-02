@@ -22,15 +22,24 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm, wasserstein_distance
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK2, ORANGE, SURFACE
 from thesis.experiments.baselines.gt_noise_floor import patient_splits, sequence_splits, split_w1, summarize
-from thesis.experiments.common import (DEFAULT_CONFIG, extract_features, load_protocol_config,
-                                       load_saved_test_generations, match_test_metadata, repo_path, results_dir)
-from thesis.src.utils.selection_metrics import FEATURES, STATIONARY_IDX
+from thesis.experiments.common import (
+    DEFAULT_CONFIG,
+    extract_features,
+    load_protocol_config,
+    load_saved_test_generations,
+    match_test_metadata,
+    repo_path,
+    results_dir,
+)
+from thesis.src.utils.selection_metrics import STATIONARY_IDX
 
-PRIORS = {"standard": "thesis/results/prior_baseline/prior_baseline/prior_only_standard",
-          "adaptive": "thesis/results/prior_baseline/prior_baseline/prior_only_adaptive"}
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#7a7974"
+PRIORS = {
+    "standard": "thesis/results/prior_baseline/prior_baseline/prior_only_standard",
+    "adaptive": "thesis/results/prior_baseline/prior_baseline/prior_only_adaptive",
+}
+GREY = "#7a7974"
 
 
 def nw1(ref, gen):
@@ -50,7 +59,7 @@ def split_half(feats, idx, cols, n_splits, rng):
     vals = []
     for _ in range(n_splits):
         p = rng.permutation(idx)
-        a, b = p[:len(p) // 2], p[len(p) // 2:]
+        a, b = p[: len(p) // 2], p[len(p) // 2 :]
         vals.append(0.5 * (group_w1(feats[a], feats[b], cols) + group_w1(feats[b], feats[a], cols)))
     return float(np.mean(vals))
 
@@ -65,8 +74,10 @@ def load(cfg, min_travel):
         z = np.load(cache)
         return sevs, patients, z["gt"], z["gt_disp"], {k: z[k] for k in PRIORS}
     gt, gt_disp, _ = extract_features([{"pose": s["gt_pose"], "trans": s["gt_trans"]} for s in ref], min_travel)
-    gen = {k: extract_features([{"pose": s["gen_pose"], "trans": s["gen_trans"]} for s in v], min_travel)[0]
-           for k, v in saved.items()}
+    gen = {
+        k: extract_features([{"pose": s["gen_pose"], "trans": s["gen_trans"]} for s in v], min_travel)[0]
+        for k, v in saved.items()
+    }
     np.savez(cache, gt=gt, gt_disp=gt_disp, **gen)
     return sevs, patients, gt, gt_disp, gen
 
@@ -87,7 +98,6 @@ def main():
     sevs, patients, gt, disp, gen = load(cfg, mt)
     out = results_dir("reference_levels")
     rng = np.random.default_rng(0)
-    all_cols = list(range(len(FEATURES)))
 
     # ---- walking: same procedure as gt_noise_floor (per class, all 9 features, macro over classes 0-2)
     class SimpleComparator:
@@ -100,7 +110,7 @@ def main():
         class_df, _ = summarize([split_w1(gt, disp, sevs, a, b, SimpleComparator, mt) for a, b in splits])
         rows[("walking", level)] = class_df.set_index("class")["mean"].to_dict()
     mob = disp >= mt
-    for k, d in PRIORS.items():                                     # as logged by the test pipeline (same as all runs)
+    for k, d in PRIORS.items():  # as logged by the test pipeline (same as all runs)
         with open(repo_path(d) / "test_metrics.json") as f:
             m = json.load(f)
         per = {c: m[f"test_dist/norm_w1_class{c}"] for c in (0, 1, 2)}
@@ -125,9 +135,10 @@ def main():
     ax.fill_between(x, norm.pdf(x), color=GRID, alpha=0.7, lw=0)
     ax.plot(x, norm.pdf(x), color=INK2, lw=1.8, label="real feature distribution")
     for d, color, label in ((within, BLUE, "within patients"), (between, ORANGE, "between patients")):
-        overlap = 2 * norm.cdf(-d / 2)                        # overlapping area of two unit normals d apart
-        ax.plot(x, norm.pdf(x - d), color=color, lw=1.8,
-                label=f"{label}: {d:.2f}$\\sigma$ apart, {overlap:.0%} overlap")
+        overlap = 2 * norm.cdf(-d / 2)  # overlapping area of two unit normals d apart
+        ax.plot(
+            x, norm.pdf(x - d), color=color, lw=1.8, label=f"{label}: {d:.2f}$\\sigma$ apart, {overlap:.0%} overlap"
+        )
     ax.set_yticks([])
     ax.set_xlabel("feature value (in standard deviations of the real data)", fontsize=8)
     ax.legend(fontsize=7.5, frameon=False, loc="upper right", bbox_to_anchor=(1.02, 1.0))
@@ -139,17 +150,28 @@ def main():
 
     # ---- figure 2: the levels per group on one log axis
     groups = ["walking", "standing still", "class 3"]
-    marks = [("within", "best achievable, within patients", BLUE, "o"),
-             ("between", "best achievable, between patients", ORANGE, "o"),
-             ("prior standard", "prior only (standard)", GREY, "s"),
-             ("prior adaptive", "prior only (adaptive)", GREY, "D")]
+    marks = [
+        ("within", "best achievable, within patients", BLUE, "o"),
+        ("between", "best achievable, between patients", ORANGE, "o"),
+        ("prior standard", "prior only (standard)", GREY, "s"),
+        ("prior adaptive", "prior only (adaptive)", GREY, "D"),
+    ]
     fig, ax = plt.subplots(figsize=(6.3, 1.9))
     for i, g in enumerate(groups):
         ax.axhline(i, color=GRID, lw=0.8, zorder=0)
         for ref, label, color, m in marks:
             if (g, ref) in rows:
-                ax.plot(rows[(g, ref)]["macro"], i, m, color=color, ms=6, mfc=color if ref in ("within", "between")
-                        else "white", mew=1.4, label=label if i == 0 else None, zorder=3)
+                ax.plot(
+                    rows[(g, ref)]["macro"],
+                    i,
+                    m,
+                    color=color,
+                    ms=6,
+                    mfc=color if ref in ("within", "between") else "white",
+                    mew=1.4,
+                    label=label if i == 0 else None,
+                    zorder=3,
+                )
     ax.set_xscale("log")
     ax.set_xticks([0.1, 0.3, 1, 3, 10], ["0.1", "0.3", "1", "3", "10"])
     ax.set_yticks(range(len(groups)), groups, fontsize=8)
