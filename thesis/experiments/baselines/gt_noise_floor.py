@@ -1,14 +1,13 @@
-"""
-0a, item 1: GT-vs-GT noise floor for the normalized W1 selection metric.
+"""Noise floor of the normalised W1 selection metric: ground truth against ground truth.
 
-Generated test sequences are compared with GT of the same patients (one prefix-conditioned sample per GT
+Generated test sequences are compared with the GT of the same patients (one prefix-conditioned sample per GT
 sequence), so the primary floor compares two disjoint random halves of the GT sequences of the same set
 (sequence level, split within each class; same procedure as the class-3 energy floor). A patient-level
-variant (disjoint patient groups) is reported as context: it adds between-patient variability.
-Each half holds ~n/2 sequences, so the floor is slightly conservative (larger than at full n).
+variant (disjoint patient groups) is reported as context: it adds the variability between patients.
+Each half holds about n/2 sequences, so the floor is slightly conservative (larger than at full n).
 
-Output: thesis/results/gt_noise_floor/noise_floor_<mode>.json (+ per-class and per-feature CSVs).
-The JSON "summary" uses the same keys as the run metrics (test_dist/...) for aggregate_ablations.py.
+Output: thesis/results/gt_noise_floor/noise_floor_<mode>.json (and per-class and per-feature CSVs).
+The "summary" in the JSON uses the same keys as the run metrics (test_dist/...).
 
 Usage: python -m thesis.experiments.baselines.gt_noise_floor [--config PATH] [--mode test] [--splits 100]
 """
@@ -116,6 +115,7 @@ def summarize(results):
 
 
 def main():
+    """Computes the noise floor and writes the JSON and CSV files."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--mode", default="test", choices=["train", "eval", "test", "all"])

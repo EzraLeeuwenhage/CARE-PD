@@ -1,3 +1,12 @@
+"""Class-conditional flow-matching model of walks (PyTorch Lightning module).
+
+The model learns a velocity field that moves a prior sample x_0 to a real walk x_1. The observed prefix frames
+stay fixed. `model.generation_mode` sets how walks are generated: `one_shot` produces the whole padded
+sequence at once, `ar_rollout` produces one window after another from the previous one. Sampling integrates
+the learned flow with Euler steps. Validation logs the joint angle error, the translation error and the
+distribution distances that select the checkpoint.
+"""
+
 import math
 
 import numpy as np
@@ -22,6 +31,13 @@ from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 
 class ConditionalBaselineModel(pl.LightningModule):
+    """Flow-matching model of walks, conditioned on the severity class.
+
+    Args:
+        cfg: Experiment config (see protocol.yaml). The `model`, `data`, `windowing`, `training` and `sampling`
+            sections are used.
+    """
+
     def __init__(self, cfg):
         super().__init__()
         self.save_hyperparameters(ignore=["cfg", "normalizer"])
@@ -89,13 +105,28 @@ class ConditionalBaselineModel(pl.LightningModule):
         )
 
     def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, pad_mask=None):
+        """Predicts the velocity field of a noisy motion state.
+
+        Args:
+            x_tau_dict: Noisy state {"pose", "trans"} at flow time `tau`.
+            tau: Flow time, shape (B,).
+            severity_score: Class of the walk, shape (B,).
+            cond_mask: Optional (B, T) mask, True on the observed prefix frames.
+            pad_mask: Optional (B, T) mask, True on padded frames.
+        """
         if self.flow_head is None:
             return self.backbone(x_tau_dict, tau, severity_score, cond_mask=cond_mask, pad_mask=pad_mask)
         shared_latent = self.backbone(x_tau_dict, tau, severity_score)
         return self.flow_head(shared_latent)
 
     def _compute_ar_rollout_loss(self, batch):
-        """Autoregressive Windowed Flow (AR-WG) Loss Computation."""
+        """Flow-matching loss for autoregressive training on one window.
+
+        The first `prefix_length` frames of the window are observed and stay fixed; the rest is generated.
+
+        Returns:
+            Tuple (pose loss, translation loss) over the generated frames.
+        """
         if not self.normalize_trans and self.root_representation == "absolute":
             anchor_trans = batch["trans"][:, 0:1, :].clone()
             anchor_trans[:, :, 1] = 0.0
@@ -160,7 +191,13 @@ class ConditionalBaselineModel(pl.LightningModule):
         return loss_pose, loss_trans
 
     def _compute_one_shot_loss(self, batch):
-        """One-Shot Padded Flow (OS-SG) Loss Computation."""
+        """Flow-matching loss for one-shot training on a whole padded sequence.
+
+        The observed prefix and the padding stay fixed.
+
+        Returns:
+            Tuple (pose loss, translation loss) over the generated frames.
+        """
         x_1 = {"pose": batch["pose"], "trans": batch["trans"]}
         severity_score = batch["severity"]
         batch_size = severity_score.shape[0]
@@ -211,6 +248,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         return loss_pose, loss_trans
 
     def training_step(self, batch, batch_idx):
+        """Trains on one batch with (1 - alpha_trans) * pose loss + alpha_trans * translation loss."""
         if self.gen_mode == "one_shot":
             loss_pose, loss_trans = self._compute_one_shot_loss(batch)
         elif self.gen_mode == "ar_rollout":
@@ -229,7 +267,22 @@ class ConditionalBaselineModel(pl.LightningModule):
         return loss_total
 
     def solve_ODE(self, x_tau, severity_score, M_targ, num_steps=100, cond_mask=None, pad_mask=None):
-        """Euler ODE Solver strictly masking velocity updates to prevent prefix drift."""
+        """Integrates the flow from the prior sample to a walk with Euler steps.
+
+        Only the frames in `M_targ` move, so the observed prefix and the padding do not drift. Also logs how curved
+        the path is (arc length divided by chord length).
+
+        Args:
+            x_tau: Starting state {"pose", "trans"} (flow time 0).
+            severity_score: Class of the walk, shape (B,).
+            M_targ: Boolean mask (B, T) of the frames to generate.
+            num_steps: Number of Euler steps.
+            cond_mask: Optional (B, T) mask of the observed prefix frames.
+            pad_mask: Optional (B, T) mask of padded frames.
+
+        Returns:
+            State at flow time 1.
+        """
         batch_size = x_tau["pose"].shape[0]
         dt = 1.0 / num_steps
 
@@ -501,6 +554,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         )
 
     def on_validation_epoch_start(self):
+        """Clears the distribution tracker."""
         self.selection_tracker.reset()
 
     def on_validation_epoch_end(self):
@@ -512,6 +566,7 @@ class ConditionalBaselineModel(pl.LightningModule):
         self.selection_tracker.reset()
 
     def configure_optimizers(self):
+        """Adam with a linear warm-up followed by cosine decay of the learning rate (per epoch)."""
         optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         max_epochs = self.cfg["training"].get("epochs", 1000)

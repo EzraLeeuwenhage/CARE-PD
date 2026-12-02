@@ -1,3 +1,12 @@
+"""Prior samples x_0 for flow matching, built from the observed prefix frames of a walk.
+
+The flow starts from noise around what the prefix suggests, not from standard normal noise. The pose prior
+holds the last observed pose with noise. The root prior continues the prefix: `generate_motion_prior` and
+`generate_normalized_motion_prior` extrapolate it (the standard prior), `generate_adaptive_motion_prior`
+continues the terminal velocity with a damped acceleration trend and scales the noise with the prefix variance
+(the adaptive prior). `generate_label_prior` draws a uniform random class for the joint model.
+"""
+
 import torch
 
 
@@ -135,8 +144,10 @@ def generate_adaptive_motion_prior(
     root_representation="velocity",
     use_cumsum=False,
 ):
-    """Generates x_0 using terminal velocity, exponentially damped acceleration trend,
-    and adaptive variance scaling, supporting decoupled pose/trans normalization.
+    """Generates x_0 from the terminal velocity of the prefix, with a damped acceleration trend.
+
+    The noise scale follows the (clamped) variance of the prefix. Pose and root translation can be normalised
+    separately.
     """
     device = prefix_trans.device
     dtype = prefix_trans.dtype

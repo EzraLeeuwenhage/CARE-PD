@@ -1,3 +1,9 @@
+"""Matplotlib figures of the evaluation.
+
+They show sequence lengths, stationary-track metrics, plausibility measures over the epochs and kinematic
+plots of the anchor sequences.
+"""
+
 from pathlib import Path
 from typing import Union
 
@@ -164,9 +170,7 @@ def plot_sequence_length_distributions(
 def plot_stationary_sequence_eval_metrics(
     stationary_records, distances_df, output_dir, show_outliers=False, min_travel=0.5
 ):
-    """Renders a single 2x2 comparison dashboard of the 4 stationary sequence metrics
-    without severity class separation.
-    """
+    """Plots a 2x2 dashboard of the four stationary-track metrics, without separating the severity classes."""
     df = pd.DataFrame(stationary_records)
     if df.empty:
         print("[Stationary Plot] No stationary records available to plot.")
@@ -392,8 +396,11 @@ def extract_joint_euler_1d(pose_seq, joint_idx, axis_idx=0):
 
 
 def plot_anchor_kinematics_1d_paper(gt_pose, gt_trans, gen_pose, gen_trans, prefix_len, out_path, seams=(), fps=30):
-    """Thesis version of plot_anchor_kinematics_1d: A4 text width, no titles inside the figure (the caption names the
-    anchor), time in seconds, observed frames shaded, AR window boundaries dotted."""
+    """Thesis version of plot_anchor_kinematics_1d, for the printed figures.
+
+    It has A4 text width, no title inside the figure (the caption names the anchor), time in seconds, the observed
+    frames shaded and the autoregressive window boundaries dotted.
+    """
     J = {"R_Hip": 2, "L_Hip": 1, "R_Knee": 5, "L_Knee": 4}
     signals = [(gt_trans[:, 2] - gt_trans[0, 2], gen_trans[:, 2] - gen_trans[0, 2], "forward\ndistance (m)")]
     for name, label in (

@@ -1,3 +1,12 @@
+"""Building blocks of the networks: embeddings, output heads, MLP backbones and the prior sample x_0.
+
+The flow-matching state is a dict {"pose": (B, T, 24, D), "trans": (B, T, 3)}. The helpers `mask`, `add`, `sub`
+and `mul` do arithmetic on such dicts. `FlowHead` turns a latent vector into a velocity field and `JumpHead`
+into class logits. The two MLP backbones are the simple baselines; the network used for the thesis results is
+`SpatioTemporalBackbone` in backbone_spatiotemporal.py. `generate_x0` builds the starting point of the flow
+from the observed prefix frames.
+"""
+
 import math
 
 import torch
@@ -10,11 +19,7 @@ from thesis.src.generate_prior import generate_adaptive_motion_prior, generate_p
 # COMPONENTS
 # ====================
 class SinusoidalEmbedding(nn.Module):
-    """Standard Sinusoidal Positional/Time Embedding.
-
-    Used for flow matching time, conditional severity scores, and current
-    discrete label states in jump processes.
-    """
+    """Sinusoidal embedding of a scalar (flow time or class), as used for positions in transformers."""
 
     def __init__(self, dim, max_period=10000):
         super().__init__()
@@ -26,9 +31,13 @@ class SinusoidalEmbedding(nn.Module):
         self.register_buffer("freqs", freqs)
 
     def forward(self, x):
-        """
-        x: Tensor of shape [batch_size] or [batch_size, 1] containing scalars.
-        returns: Tensor of shape [batch_size, dim]
+        """Embeds scalars.
+
+        Args:
+            x: Tensor of shape [batch_size] or [batch_size, 1].
+
+        Returns:
+            Tensor of shape [batch_size, dim].
         """
         x = x.view(-1).float()
 
@@ -43,7 +52,7 @@ class SinusoidalEmbedding(nn.Module):
 
 
 class FlowHead(nn.Module):
-    """Solves the conditional KFE for the continuous motion state space S_1."""
+    """Linear head that maps a latent vector to the velocity field of the whole sequence (pose and root)."""
 
     def __init__(self, hidden_dim, seq_len, num_joints, pose_dim):
         super().__init__()
@@ -56,6 +65,7 @@ class FlowHead(nn.Module):
         self.net = nn.Linear(hidden_dim, self.target_dim)
 
     def forward(self, shared_latent):
+        """Returns a dict {"pose": (B, T, J, D), "trans": (B, T, 3)} of predicted velocities."""
         u_pred_flat = self.net(shared_latent)
         batch_size = u_pred_flat.shape[0]
 
@@ -66,9 +76,9 @@ class FlowHead(nn.Module):
 
 
 class JumpHead(nn.Module):
-    """Solves the conditional KFE for the discrete categorical state space S_2.
+    """Linear head that maps a latent vector to logits over the severity classes.
 
-    Returns: rate matrix Q_theta for the CTMC jump process.
+    The jump process samples the next label from them.
     """
 
     def __init__(self, hidden_dim, num_classes):
@@ -77,6 +87,7 @@ class JumpHead(nn.Module):
         self.net = nn.Linear(hidden_dim, num_classes)
 
     def forward(self, shared_latent):
+        """Returns class logits of shape (B, num_classes)."""
         return self.net(shared_latent)
 
 
@@ -102,6 +113,7 @@ class ResMLPBlock(nn.Module):
         )
 
     def forward(self, x):
+        """Adds the output of the block to its input."""
         return x + self.block(x)
 
 
@@ -137,6 +149,7 @@ class ConditionalBaselineBackbone(nn.Module):
         self.out_norm = nn.LayerNorm(hidden_dim)
 
     def _forward_latent(self, motion_flat, cond_emb, tau):
+        """Mixes the flattened motion, the class embedding and the flow time into one latent vector."""
         tau_emb = self.time_embed(tau)
         h = torch.cat([motion_flat, cond_emb, tau_emb], dim=1)
         h = self.in_proj(h)
@@ -144,6 +157,13 @@ class ConditionalBaselineBackbone(nn.Module):
         return self.out_norm(h)
 
     def forward(self, x_tau_dict, tau, severity_score):
+        """Returns the latent vector of a noisy motion state, given the flow time and the class.
+
+        Args:
+            x_tau_dict: Noisy state {"pose", "trans"} at flow time `tau`.
+            tau: Flow time, shape (B,).
+            severity_score: Class of the walk, shape (B,).
+        """
         x_tau_flat = flatten_motion_inputs(x_tau_dict)
         c_emb = self.class_embed(severity_score)
         return self._forward_latent(x_tau_flat, c_emb, tau)
@@ -156,6 +176,13 @@ class JointBaselineBackbone(ConditionalBaselineBackbone):
     """
 
     def forward(self, x_tau_dict, tau, y_tau):
+        """Same as the conditional backbone, but the class is the current (noisy) label state.
+
+        Args:
+            x_tau_dict: Noisy state {"pose", "trans"} at flow time `tau`.
+            tau: Flow time, shape (B,).
+            y_tau: Current label state of the jump process, shape (B,).
+        """
         # y_tau replaces severity_score, acting as the current state in the jump process.
         x_tau_flat = flatten_motion_inputs(x_tau_dict)
         y_tau_emb = self.class_embed(y_tau)
@@ -174,14 +201,17 @@ def mask(dict, mask):
 
 
 def add(dict1, dict2):
+    """Adds two {"pose", "trans"} dicts."""
     return {"pose": dict1["pose"] + dict2["pose"], "trans": dict1["trans"] + dict2["trans"]}
 
 
 def sub(dict1, dict2):
+    """Subtracts the second {"pose", "trans"} dict from the first."""
     return {"pose": dict1["pose"] - dict2["pose"], "trans": dict1["trans"] - dict2["trans"]}
 
 
 def mul(dict, scalar):
+    """Multiplies a {"pose", "trans"} dict by one scalar per batch element."""
     scalar_pose = scalar.view(-1, 1, 1, 1)
     scalar_trans = scalar.view(-1, 1, 1)
     return {"pose": dict["pose"] * scalar_pose, "trans": dict["trans"] * scalar_trans}

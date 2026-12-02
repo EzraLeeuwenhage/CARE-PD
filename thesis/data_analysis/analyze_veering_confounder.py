@@ -1,3 +1,15 @@
+"""Does gait veering depend on the distance walked rather than on the severity class?
+
+Veering is the largest sideways deviation of the pelvis from its start position. The script checks whether it
+correlates with the distance walked (a confounder) and whether dividing by that distance (veer per metre)
+removes the effect. It prints the Pearson correlations between distance and veering, severity and veering,
+and severity and normalised veering, and shows three panels. Sequences that move less than 1 cm forward are
+skipped.
+
+The input is a file of H36M sequences in world coordinates and `pd_gam_labels.json`; the paths are set at the
+bottom of the file.
+"""
+
 import json
 from pathlib import Path
 
@@ -9,6 +21,12 @@ from scipy.stats import pearsonr
 
 
 def analyze_veering_confounders(npz_path, labels_path):
+    """Computes veering and distance walked per sequence, prints the correlations and plots them.
+
+    Args:
+        npz_path: H36M sequences in world coordinates.
+        labels_path: JSON file with the severity of each walk (`key_to_severity`).
+    """
     print(f"Loading data from: {npz_path}")
     data = np.load(npz_path, allow_pickle=True)
     if hasattr(data, "files") and len(data.files) == 1 and data.files[0] == "arr_0":

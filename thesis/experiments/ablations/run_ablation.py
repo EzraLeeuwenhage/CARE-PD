@@ -1,5 +1,4 @@
-"""
-0a, items 4-7 + 9: shortened, single-seed ablation runs of the CONDITIONAL, ONE-SHOT, spatiotemporal model.
+"""Runs shortened, single-seed ablations of the class-conditional one-shot spatiotemporal model.
 
 Every run starts from thesis/experiments/protocol.yaml (the complete reference configuration, independent of the
 dev configs), then the run's own overrides are applied. Each run writes <output_dir>/test_metrics.json via the normal
@@ -88,6 +87,7 @@ def metrics_path(cfg):
 
 
 def main():
+    """Lists the runs (`--list`), or runs one (`--name`) or all core runs (`--all`), each in its own process."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--name", choices=sorted(ALL_RUNS))

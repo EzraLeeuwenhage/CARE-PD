@@ -1,5 +1,4 @@
-"""
-Exp 1 analysis: where do AR rollout and one-shot generation differ?
+"""Compares autoregressive (AR) rollout and one-shot generation of the class-conditional model.
 
 Expectation: one-shot keeps the walk globally consistent (speed and step rhythm stay stable over the sequence), while
 AR rollout adapts better to the walking phase locally (it re-conditions on its own last frames every window).
@@ -48,6 +47,7 @@ GRID, SURFACE = "#e1e0d9", "#fcfcfb"
 
 
 def load_h36m(run_dir):
+    """Loads the ground-truth and generated H36M joints of a run, in the order of the sorted keys."""
     gt = np.load(Path(run_dir) / "h36m" / "ground_truth_3d_world.npz")
     gen = np.load(Path(run_dir) / "h36m" / "generated_3d_world.npz")
     keys = sorted(k for k in gen.files)
@@ -55,10 +55,12 @@ def load_h36m(run_dir):
 
 
 def planar_speed(trans):
+    """Planar root speed in m/s of root positions of shape (T, 3)."""
     return np.linalg.norm(np.diff(trans[:, [0, 2]], axis=0), axis=1) * FPS
 
 
 def seams(T, prefix, window):
+    """Frames where one autoregressive window hands over to the next (every `window - prefix` frames)."""
     step = window - prefix
     return [f for f in range(prefix + step, T, step)]
 
@@ -85,6 +87,11 @@ def stride_stats(evaluator, joints, seam_frames):
 
 
 def analyse(name, run_dir, prefix, window, min_travel, evaluator, smpl_eval):
+    """Runs the four analyses of the module docstring on the saved test generations of one run.
+
+    Returns:
+        Tuple of two dataframes: the error per time bin, and one row per sequence.
+    """
     seqs = load_saved_test_generations(run_dir)
     gt_j, gen_j = load_h36m(run_dir)
     bins, per_seq = [], []
@@ -139,6 +146,7 @@ def analyse(name, run_dir, prefix, window, min_travel, evaluator, smpl_eval):
 
 
 def summarize(bins, per_seq):
+    """One summary row per method: the error over time and the global-consistency and step-rhythm measures."""
     rows = []
     for method, p in per_seq.groupby("method"):
         b, m = bins[bins.method == method], p[p.mobile_3seg]
@@ -167,8 +175,11 @@ def summarize(bins, per_seq):
 
 
 def baseline_bins(seqs, prefix, smpl_eval, seed=0):
-    """MPJAE per bin for two references that know nothing about the continuation: the last prefix pose held still
-    (frozen), and the GT of another test sequence of the same class that is at least as long (chance)."""
+    """MPJAE per time bin for two references that know nothing about the continuation.
+
+    They are the last prefix pose held still (frozen) and the ground truth of another test sequence of the same
+    class that is at least as long (chance).
+    """
     rng = np.random.default_rng(seed)
     sev, lens = np.array([s["sev"] for s in seqs]), np.array([len(s["gt_pose"]) for s in seqs])
     rows = []
@@ -227,6 +238,7 @@ def plot(bins, base, out_path):
 
 
 def main():
+    """Analyses the saved generations of the one-shot and the AR run and writes the tables and the figure."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--oneshot_dir", default=None, help="Run folder (default: Main-cond_oneshot)")

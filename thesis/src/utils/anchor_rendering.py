@@ -16,8 +16,11 @@ from thesis.src.utils.visualization_utils import plot_anchor_kinematics_1d
 def render_anchor_gifs(
     anchors, pl_module, is_joint_model, vis_dir, smpl_model, h36m_regressor, display_epoch, paper=False
 ):
-    """Executes inference on anchor sequences, then renders videos and 1D kinematic plots.
-    paper: thesis style (no titles inside the figures, report names, A4 width, AR window boundaries marked)."""
+    """Runs inference on the anchor sequences, then renders the videos and the 1D kinematic plots.
+
+    `paper=True` gives the thesis style: no titles inside the figures, report names, A4 width and the autoregressive
+    window boundaries marked.
+    """
     render_tasks = []
     kin_plot_paths = []
 

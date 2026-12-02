@@ -1,19 +1,15 @@
-"""
-You can execute this script directly from your normal Python 3.9 environment:
-    python -m thesis.utils.render_smpl_with_blender \
-        --pkl_path "thesis/data/processed/JointModel-MLP-Baseline/SMPL/ground_truth.pkl" \
-        --sequence_key "gt_000" \
-        --frame_idx 15 \
-        --output_path "thesis/visualizations/gt_000_frame15.png"
+"""Renders SMPL meshes with Blender (headless), as a single frame, a full sequence or a trail of all frames.
 
-    # Render a full sequence:
-    python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000"
+Run it from a normal Python 3.9 environment. The script computes the mesh vertices with the SMPL model and then
+starts Blender as a subprocess, which runs the same script inside Blender's own Python to render the images.
 
-    # Render a single frame:
-    python thesis/utils/render_smpl_with_blender.py --sequence_key "gt_000" --frame_idx 15
+Usage (from the repository root):
+  python -m thesis.src.utils.rendering.render_smpl_with_blender --pkl_path PKL --sequence_key gt_000
+      --frame_idx 15 --output_path thesis/visualizations/gt_000_frame15.png
+  python -m thesis.src.utils.rendering.render_smpl_with_blender --pkl_path PKL --sequence_key gt_000
 
-It automatically detects if it is running in standard Python or Blender Python
-and routes the execution accordingly.
+Blender must be installed; `--blender` gives its executable (default: `blender`). The rest of the repository
+does not need it.
 """
 
 import argparse
@@ -125,6 +121,11 @@ def parse_arguments(inside_blender=False):
 
 
 def find_sequence_in_pkl(pkl_data, sequence_key):
+    """Finds a sequence by key in the nested {patient: {walk: data}} dict.
+
+    Returns:
+        Tuple (sequence data, resolved key "<patient>__<walk>").
+    """
     if "__" in sequence_key:
         subj, walk = sequence_key.split("__", 1)
         if subj in pkl_data and walk in pkl_data[subj]:
@@ -144,6 +145,7 @@ def find_sequence_in_pkl(pkl_data, sequence_key):
 
 
 def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None):
+    """Runs the SMPL model on a sequence and returns the mesh vertices."""
     import torch
     from smplx.body_models import SMPL
 
@@ -179,6 +181,7 @@ def compute_mesh_vertices(seq_data, smpl_model_path, faces_path, frame_idx=None)
 
 
 def trigger_blender_subprocess(args):
+    """Computes the mesh vertices, stores them in a temporary file and runs Blender on them."""
     import joblib
 
     if args.vertices_npy is not None:
@@ -256,6 +259,7 @@ def trigger_blender_subprocess(args):
 
 # blender python logic
 def setup_blender_scene(resolution, engine):
+    """Resets Blender to an empty scene with the given resolution and render engine."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     bpy.context.scene.render.engine = engine
@@ -295,6 +299,7 @@ def setup_blender_scene(resolution, engine):
 
 
 def create_mld_golden_material():
+    """Creates the golden material that the body mesh is rendered with."""
     mat = bpy.data.materials.new(name="GoldenSMPL")
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
@@ -305,6 +310,7 @@ def create_mld_golden_material():
 
 
 def build_smpl_mesh(vertices, faces, name="SMPL_Character"):
+    """Creates a smooth-shaded Blender mesh object from vertices and faces."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
@@ -316,14 +322,18 @@ def build_smpl_mesh(vertices, faces, name="SMPL_Character"):
 
 
 def hex_to_linear(hex_color):
+    """Converts a hex colour such as '#c8c7c2' to linear RGB, the colour space of Blender materials."""
     rgb = [int(hex_color.lstrip("#")[i : i + 2], 16) / 255 for i in (0, 2, 4)]
     return [c**2.2 for c in rgb]
 
 
 def render_trail(args, vertices_array, faces):
-    """All frames as copies in one scene: walking direction = SMPL x, height = SMPL y (floor at 0), sideways = SMPL z.
-    Orthographic camera from the side, slightly from above, with a fixed scale so that rows rendered with the same
-    ortho_scale / center_x share one distance scale."""
+    """Renders all frames as copies in one scene: a still image of the whole walk.
+
+    Walking direction is the SMPL x axis, height y (floor at 0), sideways z. The camera is orthographic, from the
+    side and slightly above, with a fixed scale, so that rows rendered with the same `ortho_scale` and `center_x`
+    share one distance scale.
+    """
     scene = bpy.context.scene
     scene.render.resolution_y = int(round(args.resolution / args.aspect))
     if args.render_engine == "CYCLES":
@@ -375,6 +385,7 @@ def render_trail(args, vertices_array, faces):
 
 
 def main_blender(args):
+    """Entry point inside Blender: builds the scene from the vertices file and renders it."""
     print(f"\n[Blender] Processing scene for: {args.sequence_key}")
 
     vertices_array = np.load(args.temp_vertices_path)  # Shape: (T, 6893, 3)

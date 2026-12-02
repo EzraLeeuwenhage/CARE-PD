@@ -24,6 +24,7 @@ from thesis.src.care_pd.visualize_skel_walk_func import (
 
 
 def main():
+    """Reads the command line and shows the chosen sequence."""
     parser = argparse.ArgumentParser()
     parser.add_argument("-n", "--npzf")
     parser.add_argument("-b", "--binary")

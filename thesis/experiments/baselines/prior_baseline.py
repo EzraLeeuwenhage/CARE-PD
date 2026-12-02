@@ -1,12 +1,11 @@
-"""
-0a, item 3: informed-prior-only baseline through the exact test pipeline (no network).
+"""Prior-only baseline: the informed prior through the exact test pipeline, without a network.
 
-PriorOnlyModel skips the ODE, so each "generated" sequence is the GT prefix followed by the informed prior
-x0, mapped to physical space by the model's own inference code (denormalization + velocity integration).
-Labels are the GT labels (conditional path): this is a motion-only baseline. --prior_type gives the
-prior-only row for the prior ablation.
+`PriorOnlyModel` skips the ODE, so each "generated" sequence is the GT prefix followed by the prior sample x0,
+mapped to physical space by the model's own inference code (denormalisation and velocity integration).
+The labels are the GT labels (conditional path), so this is a motion-only baseline. `--prior_type` selects
+the standard or the adaptive prior.
 
-Output: thesis/results/prior_baseline/<name>/test_metrics.json (+ the usual test plots).
+Output: thesis/results/prior_baseline/<name>/test_metrics.json (and the usual test plots).
 
 Usage: python -m thesis.experiments.baselines.prior_baseline [--config PATH] [--prior_type standard|adaptive]
 """
@@ -26,10 +25,12 @@ class PriorOnlyModel(ConditionalBaselineModel):
     """Returns the ODE input unchanged: prefix frames + informed prior x0 for the target frames."""
 
     def solve_ODE(self, x_tau, *args, **kwargs):
+        """Returns the input state unchanged: there is no integration."""
         return x_tau
 
 
 def main():
+    """Evaluates the prior-only baseline on the test set and writes its metrics."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--prior_type", default=None, choices=["standard", "adaptive"])

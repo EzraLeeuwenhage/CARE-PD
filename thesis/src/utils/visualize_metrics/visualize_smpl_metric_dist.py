@@ -1,3 +1,9 @@
+"""Figures for SMPL results.
+
+They show the joint angle error by joint group, the distributions of the clinical features and their
+angular-speed spectra.
+"""
+
 import argparse
 import json
 from collections import defaultdict

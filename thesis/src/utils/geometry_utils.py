@@ -1,3 +1,5 @@
+"""Rotation conversions and the SMPL to H36M joint mapping, in PyTorch so that they run on the GPU."""
+
 import numpy as np
 import torch
 from smplx.lbs import vertices2joints
@@ -6,9 +8,15 @@ from thesis.src.care_pd.conversion_utils import axis_angle_to_matrix
 
 
 def gram_schmidt_to_rmat(pose_tensor):
-    """
-    Gram-Schmidt to convert 6d pose tensors to (..., 3, 3) rotation matrices.
-    Constructs the rotation matrix by stacking rows due to original CARE-PD formatting.
+    """Converts 6D rotations to rotation matrices with Gram-Schmidt.
+
+    The matrix is built from rows, because CARE-PD stores the first two rows of the matrix as the 6D rotation.
+
+    Args:
+        pose_tensor: 6D rotations, shape (..., 6).
+
+    Returns:
+        Rotation matrices, shape (..., 3, 3).
     """
     if isinstance(pose_tensor, np.ndarray):
         pose_tensor = torch.tensor(pose_tensor, dtype=torch.float32)
@@ -27,9 +35,9 @@ def gram_schmidt_to_rmat(pose_tensor):
 
 
 def matrix_to_quaternion(matrix: torch.Tensor) -> torch.Tensor:
-    """
-    Converts (..., 3, 3) rotation matrices to (..., 4) unit quaternions [w, x, y, z] on GPU.
-    Uses Shepperd's algorithm for numerical stability near singular boundaries.
+    """Converts rotation matrices (..., 3, 3) to unit quaternions (..., 4) in the order [w, x, y, z].
+
+    Uses Shepperd's method, which stays accurate near the singular cases.
     """
     m00, m01, m02 = matrix[..., 0, 0], matrix[..., 0, 1], matrix[..., 0, 2]
     m10, m11, m12 = matrix[..., 1, 0], matrix[..., 1, 1], matrix[..., 1, 2]
@@ -74,9 +82,7 @@ def matrix_to_quaternion(matrix: torch.Tensor) -> torch.Tensor:
 
 
 def quaternion_to_axis_angle(quaternions: torch.Tensor) -> torch.Tensor:
-    """
-    Converts (..., 4) unit quaternions [w, x, y, z] to (..., 3) axis-angle vectors on GPU.
-    """
+    """Converts (..., 4) unit quaternions [w, x, y, z] to (..., 3) axis-angle vectors on GPU."""
     norms = torch.norm(quaternions[..., 1:], p=2, dim=-1, keepdim=True)
     half_angles = torch.atan2(norms, quaternions[..., :1])
     angles = 2.0 * half_angles
@@ -94,9 +100,10 @@ def matrix_to_axis_angle(rot_mats: torch.Tensor) -> torch.Tensor:
 
 
 def convert_6d_to_3d_axis_angle_smpl(pose_6d_tensor):
-    """
-    Converts 6D continuous rotations back to 3D Axis-Angle representations.
-    Dynamically handles batch dimensions (e.g., T, 24, 6 or B, T, 24, 6) entirely on GPU.
+    """Converts 6D rotations back to axis-angle vectors, for any number of leading batch dimensions.
+
+    Args:
+        pose_6d_tensor: Shape (..., 24, 6), for example (T, 24, 6) or (B, T, 24, 6).
     """
     is_numpy = isinstance(pose_6d_tensor, np.ndarray)
     if is_numpy:
@@ -109,10 +116,7 @@ def convert_6d_to_3d_axis_angle_smpl(pose_6d_tensor):
 
 
 def pose_to_rmat(pose_tensor):
-    """
-    Dynamically infers the representation based on the last dimension size
-    and converts either 3D axis-angle or 6D continuous rotations to rotation matrices.
-    """
+    """Converts axis-angle (last dimension 3) or 6D rotations (last dimension 6) to rotation matrices."""
     if isinstance(pose_tensor, np.ndarray):
         pose_tensor = torch.tensor(pose_tensor, dtype=torch.float32)
 
@@ -127,10 +131,15 @@ def pose_to_rmat(pose_tensor):
 
 
 def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, device, chunk_frames=2048):
-    """
-    High-throughput batched forward mapping of SMPL poses and translations to H36M joints.
-    Efficiently processes variable-length sequences using temporal concatenation and frame-budgeted GPU chunks.
-    Accepts either lists of variable-length sequence tensors or a fixed 4D tensor (Batch, Time, Joints, D).
+    """Maps SMPL poses and root translations to H36M joint positions, in chunks of frames.
+
+    Args:
+        pose_tensor: List of per-sequence pose tensors of different lengths, or one tensor (B, T, J, D).
+        trans: Root translations matching `pose_tensor`.
+        smpl_model: SMPL body model.
+        h36m_regressor: SMPL vertices to H36M joints regressor.
+        device: Device to run on.
+        chunk_frames: Maximum number of frames per forward pass of the SMPL model.
     """
     is_ragged = isinstance(pose_tensor, (list, tuple))
 

@@ -1,12 +1,11 @@
-"""
-Exp 3: motion precision of the joint model with the true severity fixed (force_joint_conditioning).
+"""Motion precision of the joint model with the true severity fixed (`force_joint_conditioning`).
 
-The joint model's own test phase (Exp 2) generates the label together with the motion. Here the label is fixed to
-the GT severity for the whole generation, so the motion is directly comparable with the conditional model, which
+The joint model's own test phase generates the label together with the motion. Here the label is fixed to the
+GT severity for the whole generation, so the motion is directly comparable with the conditional model, which
 also receives the GT label: any remaining difference comes from joint training, not from wrong labels.
 
-Also stores the label head's own quality (test_oracle_labels/*): the joint model used as a classifier, with the motion
-on the GT path (classify_with_oracle_motion), next to the label metrics of free generation (Exp 2).
+Also stores the quality of the label head itself (`test_oracle_labels/*`): the joint model used as a classifier,
+with the motion on the GT path (`classify_with_oracle_motion`), next to the label metrics of free generation.
 
 Output: thesis/data/processed/Main-joint_oneshot/forced/{test_metrics.json, saved test generations, plots}
 Usage: python -m thesis.experiments.analysis.joint_forced_eval [--ckpt PATH] [--smoke]
@@ -23,6 +22,7 @@ from thesis.experiments.main_runs.run_main import build_main_cfg
 
 
 def main():
+    """Generates the test sequences with the label fixed, evaluates them and classifies the ground-truth motion."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--ckpt", default=None, help="Checkpoint (default: best-*.ckpt of Main-joint_oneshot)")

@@ -1,9 +1,9 @@
-"""
-Counterfactual labels: does the class label make the conditional model drift on stationary sequences?
+"""Counterfactual labels: does the class label make the conditional model drift on stationary sequences?
 
-Takes a trained run's best checkpoint and regenerates the stationary test sequences (GT planar displacement
-< min_z_travel; contains all class-3 test sequences) once per label 0..3. The prior sample x0 is drawn once per
-batch and shared by all labels, so the label is the only thing that differs between the paired generations.
+Takes the best checkpoint of a trained run and regenerates the stationary test sequences (GT planar displacement
+below min_z_travel; this contains all class-3 test sequences) once per label 0..3. The prior sample x0 is drawn
+once per batch and shared by all labels, so the label is the only thing that differs between the paired
+generations.
 
 If the generated displacement barely changes with the label, the label is not what drives the drift.
 
@@ -29,6 +29,7 @@ LABELS = (0, 1, 2, 3)
 
 
 def find_checkpoint(cfg):
+    """Returns the `best-*.ckpt` checkpoint in the output folder of the run. Raises an error if there is none."""
     ckpts = sorted((Path(cfg["paths"]["output_dir"]) / "checkpoints").glob("best-*.ckpt"))
     if not ckpts:
         raise FileNotFoundError(f"No best-*.ckpt in {cfg['paths']['output_dir']}/checkpoints; pass --ckpt")
@@ -47,12 +48,14 @@ def to_physical(model, batch, pose, trans):
 
 
 def select(batch, keep):
+    """Keeps the elements of the batch where the boolean mask `keep` is True (tensors and lists)."""
     return {
         k: (v[keep] if torch.is_tensor(v) else [x for x, m in zip(v, keep.tolist()) if m]) for k, v in batch.items()
     }
 
 
 def planar_disp(trans):
+    """Planar (x, z) distance in metres between the first and the last root position."""
     return float(np.linalg.norm(trans[-1, [0, 2]] - trans[0, [0, 2]]))
 
 
@@ -129,6 +132,11 @@ def run_counterfactual(model, test_loader, cfg, device, subset="stationary", lab
 
 
 def summarize(df, gen_feats, gt_feats, comparator):
+    """One summary row per label.
+
+    It holds the displacement of the generated walks, the share that walks away, and the normalised energy
+    distance of the stationary features to the ground truth.
+    """
     out = []
     for lab, g in gen_feats.items():
         d = df[df.label == lab]
@@ -148,6 +156,7 @@ def summarize(df, gen_feats, gt_feats, comparator):
 
 
 def plot(df, summary, min_travel, title, out_path):
+    """Draws the displacement per label (one line per sequence) and the energy distance per label."""
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     ax = axes[0]
     wide = df.pivot_table(index="seq_id", columns="label", values="gen_disp_m")
@@ -195,6 +204,7 @@ def plot(df, summary, min_travel, title, out_path):
 
 
 def main():
+    """Generates the counterfactual walks (`--replot` redraws the figure from saved tables) and writes the results."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--run", default="ref_s0", help="Ablation run whose config + checkpoint to use")

@@ -171,9 +171,9 @@ def compute_datasets(cfg):
 
 
 def validate_canonicalization(gen_3d_path, gen_6d_path, num_samples=100):
-    """
-    Validates the newly generated 3D and 6D datasets directly against the
-    known sources of truth to guarantee mathematical parity.
+    """Validates the generated 3D and 6D datasets against the known sources of truth.
+
+    Prints the mean absolute pose and translation errors, which should stay below floating-point tolerance (1e-3).
     """
     print("\nValidating Generated Datasets")
 

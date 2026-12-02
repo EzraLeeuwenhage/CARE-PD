@@ -1,11 +1,9 @@
-"""
-Audits patient distribution across walking strata and clinical severity classes
-to design a zero-leakage subject-exclusive split.
+"""Audits how patients spread over walking strata and severity classes, and checks the split for leakage.
 
-1. Per-patient table of sequence counts per severity class and walking stratum (200f labels).
+1. Per-patient table of the sequence counts per severity class and walking stratum (200-frame labels).
 2. Simulates compute_patient_stratified_splits for several (eval_split, test_split) candidates.
-3. Builds the real train / eval / test datasets (AR and one-shot modes) from a config and verifies
-   that their patient sets are disjoint.
+3. Builds the real train / eval / test datasets (AR and one-shot modes) from a config and verifies that their
+   patient sets are disjoint.
 
 Usage (from the repository root): python -m thesis.data_analysis.check_data_split [config_path]
 """
@@ -38,6 +36,7 @@ SHARED_EVAL_SEVERITIES = (3,)  # test sequences of these classes are also copied
 
 
 def load_metadata():
+    """Reads the strata and severity labels and the keys of all sequences with at least MIN_FRAMES frames."""
     with open(STRATA_LABELS_PATH) as f:
         key_to_stratum = json.load(f)
     with open(SEVERITY_LABELS_PATH) as f:
@@ -49,6 +48,7 @@ def load_metadata():
 
 
 def print_patient_table(keys, key_to_stratum, key_to_sev):
+    """Prints, per patient, the number of sequences per severity class and walking stratum."""
     patient_to_seqs = defaultdict(list)
     for k in keys:
         patient_to_seqs[extract_patient_id(k)].append(k)
@@ -75,6 +75,7 @@ def print_patient_table(keys, key_to_stratum, key_to_sev):
 
 
 def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
+    """Prints, for each candidate (eval, test) size, the sequences per class and the rare strata per split."""
     print("=" * 100)
     print("SPLIT CANDIDATES (sequences per severity class | rare strata sequences)")
     print("=" * 100)
@@ -155,6 +156,7 @@ def verify_dataset_splits(cfg, key_to_sev):
 
 
 def main():
+    """Prints the patient table, simulates the split candidates and verifies the real splits of a config."""
     config_path = sys.argv[1] if len(sys.argv) > 1 else "thesis/configs/spatiotemporal_3d.yaml"
     keys, key_to_stratum, key_to_sev = load_metadata()
 

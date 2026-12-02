@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""
-Computes empirical frame-0 stationary ankle height (Y-coordinate) statistics
-directly from the active AR-SpatioTemporal dataloader pipeline.
+"""Height of a planted ankle in the first frame, measured on the data pipeline of the model.
+
+A foot counts as planted if its speed between frame 0 and 1 is below max(0.5 x the average pelvis speed of the
+sequence, 0.1 m/s). The script prints statistics of the heights of these ankles and a recommended threshold
+(the 95th percentile plus 1 cm).
+
+Usage: python -m thesis.data_analysis.compute_ankle_height_threshold [--config PATH] [--split eval|test|both]
 """
 
 import argparse
@@ -20,6 +24,11 @@ if hasattr(torch.serialization, "add_safe_globals"):
 
 
 def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h36m_regressor, device, fps=30):
+    """Collects the height (y) of every ankle that is planted in frame 0.
+
+    Returns:
+        Tuple (heights, number of sequences, number of sequences with at least one planted foot).
+    """
     PELVIS = 0
     R_ANKLE = 3
     L_ANKLE = 6
@@ -93,6 +102,7 @@ def extract_stationary_ankle_heights(dataloader, normalizer, cfg, smpl_model, h3
 
 
 def main():
+    """Loads the data pipeline and prints statistics of the planted-ankle heights and a recommended threshold."""
     parser = argparse.ArgumentParser(description="Empirically compute frame-0 stationary ankle height threshold.")
     parser.add_argument(
         "--config", type=str, default="thesis/configs/spatiotemporal_3d.yaml", help="Path to YAML configuration."

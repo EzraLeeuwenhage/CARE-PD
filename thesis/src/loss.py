@@ -1,3 +1,8 @@
+"""Loss of the flow-matching velocity: a weighted squared error that gives walking-relevant joints more weight.
+
+`JOINT_MPJAE_WEIGHTS` sets the weight of each SMPL joint (pelvis, knees, hips and ankles count most).
+"""
+
 import torch
 import torch.nn as nn
 
@@ -86,11 +91,15 @@ class KinematicWeightedPoseLoss(nn.Module):
         self.register_buffer("weights", normalized_weights.view(1, 1, self.num_joints, 1))
 
     def forward(self, v_pred_masked: torch.Tensor, u_true: torch.Tensor, M_targ: torch.Tensor) -> torch.Tensor:
-        """
+        """Weighted mean squared error of the pose velocity over the frames that are generated.
+
         Args:
-            v_pred_masked: [B, T, J, D] predicted velocity
-            u_true: [B, T, J, D] ground truth velocity target
-            M_targ: [B, T] boolean mask of active generation frames
+            v_pred_masked: Predicted velocity, shape [B, T, J, D].
+            u_true: Target velocity, shape [B, T, J, D].
+            M_targ: Boolean mask [B, T] of the frames to generate (not the observed prefix, not padding).
+
+        Returns:
+            Scalar loss, multiplied by `scale_factor`.
         """
         diff = v_pred_masked - u_true
         weighted_sq_err = (diff**2) * self.weights

@@ -1,3 +1,13 @@
+"""Trains one model, selects the best checkpoint and evaluates it on the test set.
+
+The run is logged to W&B. It writes the metrics (`test_metrics.json`, or `val_metrics.json` when
+`training.skip_test` is on) and the saved generations to the output folder of the config. The experiment
+scripts start this pipeline with their own configs.
+
+Usage (from the repository root):
+  python -m thesis.src.run_pipeline [--config thesis/configs/spatiotemporal_3d.yaml]
+"""
+
 import argparse
 import json
 import math
@@ -195,9 +205,12 @@ def resolve_step_budget(cfg, steps_per_epoch):
 
 
 def wandb_eval_epochs(epochs, val_interval, points):
-    """Epochs of the heavy W&B evaluation besides the untrained baseline (epoch 0): `points` - 1 validation epochs
-    spread evenly up to the last validation (Lightning only validates at multiples of val_interval, so the last
-    epoch itself may have no validation). points=3 -> start, middle, end."""
+    """Epochs of the heavy W&B evaluation, besides the untrained baseline (epoch 0).
+
+    These are `points` - 1 validation epochs spread evenly up to the last validation. Lightning validates only at
+    multiples of `val_interval`, so the last epoch itself may have no validation. `points=3` gives start, middle and
+    end.
+    """
     if points <= 1:
         return []
     last = (epochs // val_interval) * val_interval
@@ -206,8 +219,11 @@ def wandb_eval_epochs(epochs, val_interval, points):
 
 
 def apply_auto_resume(cfg, out_dir_path):
-    """training.auto_resume: continue from checkpoints/last.ckpt (weights, optimizer, epoch, W&B run) when a previous
-    attempt of this run stopped before writing its final metrics file."""
+    """Continues an interrupted run (`training.auto_resume`).
+
+    If a previous attempt stopped before writing its final metrics file, training resumes from
+    checkpoints/last.ckpt: weights, optimizer, epoch and the W&B run.
+    """
     t = cfg["training"]
     final = out_dir_path / ("val_metrics.json" if t.get("skip_test") else "test_metrics.json")
     last = out_dir_path / "checkpoints" / "last.ckpt"
@@ -252,6 +268,14 @@ def save_validation_metrics(model, eval_loader, best_ckpt, train_metrics, path):
 
 
 def main(cfg):
+    """Trains one model, selects the best checkpoint and evaluates it on the test set.
+
+    In overfit mode the test phase is skipped. With `training.skip_test` the best checkpoint is validated on the
+    eval split instead of being tested.
+
+    Args:
+        cfg: Experiment config, as returned by load_config.
+    """
     # Seeds model init, sampling noise and data order; the patient split has its own split_seed
     pl.seed_everything(cfg["training"].get("seed", 0), workers=True)
 

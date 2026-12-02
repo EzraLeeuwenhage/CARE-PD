@@ -1,13 +1,21 @@
+"""Config loading and a helper for the outputs of the models."""
+
 import yaml
 
 
 def validate_config(cfg):
+    """Checks that the config asks for a known pose representation ('3D' or '6D')."""
     valid_reps = ["3D", "6D"]
     rep = cfg["data"].get("representation")
     assert rep in valid_reps, f"[Config Error] data.representation must be one of {valid_reps}, got {rep}"
 
 
 def load_config(CONFIG_PATH="thesis/configs/spatiotemporal_3d.yaml"):
+    """Loads a YAML config, validates it and fills the model name into the output folder.
+
+    Args:
+        CONFIG_PATH: Path of the YAML file.
+    """
     with open(CONFIG_PATH) as f:
         cfg = yaml.safe_load(f)
     validate_config(cfg)

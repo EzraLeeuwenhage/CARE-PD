@@ -1,3 +1,5 @@
+"""Distances between generated and real gait features, which select the best checkpoint during training."""
+
 import contextlib
 import io
 
@@ -75,6 +77,7 @@ class SelectionMetricTracker:
         self.reset()
 
     def reset(self):
+        """Clears the collected sequences."""
         # Per source: list of (feature vector, planar displacement, severity label)
         self.rows = {"gt": [], "gen": []}
 
@@ -180,6 +183,13 @@ class SelectionMetricTracker:
         return float(np.nanmean(vals)) if vals else MISSING_PENALTY
 
     def compute(self, prefix="val_dist"):
+        """Computes the distances from the collected sequences.
+
+        Returns:
+            Dict with, under the name prefix `prefix`: the standardised W1 per class and its macro average over
+            `w1_classes` (mobile sequences), and for the class-3 monitor the normalised energy distance, its noise
+            floor, the share of generated class-3 walks that walk away, and the sample counts.
+        """
         out = {}
 
         # Macro-averaged standardized W1 over mobile sequences of w1_classes

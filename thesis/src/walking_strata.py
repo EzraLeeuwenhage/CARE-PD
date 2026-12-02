@@ -1,6 +1,7 @@
-"""
-Walking strata: one rule, from GT root positions only (no prior, no normalizer). Used for the split, oversampling,
-evaluation, anchors and every analysis script.
+"""Walking strata: one rule that labels a window of walking from its root positions alone.
+
+The label needs only the ground-truth root path (no prior, no normaliser). It is used for the patient split,
+the oversampling of rare strata, the evaluation, the anchor sequences and the analysis scripts.
 
 A window is labelled on exactly the frames it covers:
   eval / test / analysis   the first 200 frames of a recording (the evaluated window)
@@ -52,7 +53,16 @@ LABEL_FILE = Path(STRATA_LABELS_PATH)
 
 
 def smoothed_speed(trans, window=SMOOTH_WINDOW, fps=FPS):
-    """Instantaneous and edge-padded moving-average planar speed (m/s) of root positions (T, 3), y up."""
+    """Planar root speed, instantaneous and smoothed with a moving average.
+
+    Args:
+        trans: Root positions in metres, shape (T, 3), y up.
+        window: Moving-average window in frames. The ends are padded with the nearest value.
+        fps: Frame rate of the sequence.
+
+    Returns:
+        Tuple (v_inst, v_smooth) of speeds in m/s, both of length T.
+    """
     T = trans.shape[0]
     if T < 2:
         return np.zeros(T), np.zeros(T)
@@ -64,8 +74,15 @@ def smoothed_speed(trans, window=SMOOTH_WINDOW, fps=FPS):
 
 
 def heading_change_deg(trans, prefix_len=PREFIX_LEN):
-    """Angle between the planar direction of the observed frames and the net direction after them (0 when either
-    displacement is too small to define a direction)."""
+    """Angle between the walking direction in the observed frames and the direction after them.
+
+    Compares the planar displacement over the first `prefix_len` frames with the net planar displacement over
+    the rest of the window. Returns 0 when either displacement is too small to define a direction
+    (under 0.05 m and under 0.20 m respectively).
+
+    Returns:
+        Angle in degrees, between 0 and 180.
+    """
     pref = trans[prefix_len - 1, [0, 2]] - trans[0, [0, 2]]
     targ = trans[-1, [0, 2]] - trans[prefix_len - 1, [0, 2]]
     n_p, n_t = float(np.linalg.norm(pref)), float(np.linalg.norm(targ))
@@ -75,6 +92,7 @@ def heading_change_deg(trans, prefix_len=PREFIX_LEN):
 
 
 def longest_run(mask):
+    """Length of the longest run of consecutive True values in `mask`."""
     best = cur = 0
     for m in mask:
         cur = cur + 1 if m else 0
@@ -83,15 +101,30 @@ def longest_run(mask):
 
 
 def travel_threshold(n_frames, min_travel=MIN_TRAVEL):
-    """Stationary displacement limit for a window of n_frames: min_travel for the 200-frame evaluated window, the
-    same mean speed (min_travel / 200 frames) for shorter training windows. Evaluated windows shorter than 200 frames
-    use min_travel itself, like the stationary evaluation track."""
+    """Stationary displacement limit (m) for a window of `n_frames`.
+
+    The 200-frame evaluated window uses `min_travel`. Shorter training windows keep the same mean speed, so the
+    limit shrinks in proportion to their length. Evaluated windows shorter than 200 frames are not scaled
+    (see classify_eval_window), like the stationary evaluation track.
+    """
     return min_travel * min(1.0, n_frames / EVAL_LEN)
 
 
 def classify(trans, min_travel=MIN_TRAVEL, prefix_len=PREFIX_LEN):
-    """Stratum of one window from its root positions (T, 3) in metres, y up. Returns (stratum, stats).
-    min_travel: displacement below which the window is stationary (see travel_threshold)."""
+    """Assigns one window to a walking stratum.
+
+    The rules and thresholds are listed in the module docstring; the first rule that matches decides.
+
+    Args:
+        trans: Root positions of the window in metres, shape (T, 3), y up.
+        min_travel: Planar displacement (m) below which the window is stationary (see travel_threshold).
+        prefix_len: Number of observed frames at the start of the window.
+
+    Returns:
+        Tuple (stratum, stats). `stratum` is one of STRATA. `stats` holds the measures behind the decision:
+        frames, net_disp, mean_v, prefix_v, early_v, delta_v_init, slope, cv_v, tortuosity, mid_freeze_run
+        and heading_dev_deg.
+    """
     trans = np.asarray(trans, dtype=np.float64)
     T = trans.shape[0]
     v_inst, v = smoothed_speed(trans, window=min(SMOOTH_WINDOW, max(3, T // 3)))
@@ -183,6 +216,7 @@ def check_label_file(key_to_stratum, trans_by_key, min_travel=MIN_TRAVEL):
 
 
 def main():
+    """Writes the label file of the evaluated windows, or with --check only verifies it."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--min_travel", type=float, default=MIN_TRAVEL)

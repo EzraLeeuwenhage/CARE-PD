@@ -1,3 +1,13 @@
+"""Datasets and data loaders for the PD-GaM SMPL sequences.
+
+Two datasets share one base class. `SMPLDataset` yields fixed-length windows and is used to train the
+autoregressive model. `FullSequenceSMPLDataset` yields whole sequences padded to `max_sequence_len` and is used
+for one-shot training and for all evaluation and testing. Both read the preprocessed sequences, split them by
+patient (see data_splits.py) and return a dict with the pose, the root translation, the masks, the severity
+class and the sequence key. `OverfitWrapper` locks a loader to one walk for overfitting tests, and
+`get_dataloader` builds the loader of one split from a config.
+"""
+
 from __future__ import annotations
 
 import json
@@ -18,8 +28,12 @@ _CHECKED_LABEL_FILES: set[str] = set()
 
 
 def walking_strata_label_path(cfg) -> Path:
-    """Label file of the evaluated windows (walking_strata_labels_<max_sequence_len>f.json next to the configured
-    path). Fails loudly instead of falling back to another file."""
+    """Finds the walking-strata label file that belongs to the configured sequence length.
+
+    The file is `walking_strata_labels_<max_sequence_len>f.json` in the folder of `data.walking_strata_labels_path`.
+    Raises FileNotFoundError when it is missing instead of using another file, so a stale file can not be used by
+    accident. Create it with `python -m thesis.src.walking_strata`.
+    """
     configured = Path(cfg["data"].get("walking_strata_labels_path", "thesis/data/metadata/walking_strata_labels.json"))
     path = configured.parent / f"walking_strata_labels_{cfg['windowing']['max_sequence_len']}f.json"
     if not path.exists():
@@ -30,7 +44,7 @@ def walking_strata_label_path(cfg) -> Path:
 
 
 def load_cached_raw_data(smpl_path: str | Path) -> dict[str, np.ndarray]:
-    """Loads and caches raw NPZ dictionary to avoid multiple heavy disk reads."""
+    """Loads the preprocessed .npz and caches it, so datasets made in one process read the file only once."""
     path_str = str(smpl_path)
     if path_str not in _RAW_DATA_CACHE:
         with np.load(path_str, allow_pickle=True) as npz:
@@ -39,7 +53,13 @@ def load_cached_raw_data(smpl_path: str | Path) -> dict[str, np.ndarray]:
 
 
 class MotionNormalizer:
-    """Handles bidirectional Z-score normalization for poses and translations/velocities."""
+    """Z-score normalisation of poses and root translations (or root velocities).
+
+    The statistics are computed once on the training sequences (`from_sequences`) and reused for eval and test, so
+    these sets do not influence the normaliser. Mean and standard deviation are taken per joint and component.
+    `normalize_*` maps data to zero mean and unit variance, `denormalize_*` maps it back. Both work on numpy
+    arrays and torch tensors.
+    """
 
     def __init__(self, stats: dict[str, np.ndarray]):
         self.pose_mean = stats["pose_mean"]
@@ -49,6 +69,12 @@ class MotionNormalizer:
 
     @classmethod
     def from_sequences(cls, poses: list[np.ndarray], trans_features: list[np.ndarray]) -> MotionNormalizer:
+        """Fits the statistics on a set of sequences.
+
+        Args:
+            poses: One array per sequence, shape (T_i, 24, D) with D = 3 (axis-angle) or 6.
+            trans_features: One array per sequence, shape (T_i, 3): root positions or velocities.
+        """
         cat_poses = np.concatenate(poses, axis=0)
         cat_trans = np.concatenate(trans_features, axis=0)
         return cls(
@@ -61,6 +87,7 @@ class MotionNormalizer:
         )
 
     def normalize_pose(self, pose: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
+        """Maps poses to zero mean and unit variance."""
         if isinstance(pose, torch.Tensor):
             mean = torch.as_tensor(self.pose_mean, dtype=pose.dtype, device=pose.device)
             std = torch.as_tensor(self.pose_std, dtype=pose.dtype, device=pose.device)
@@ -68,6 +95,7 @@ class MotionNormalizer:
         return (pose - self.pose_mean) / self.pose_std
 
     def denormalize_pose(self, pose: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
+        """Inverts normalize_pose."""
         if isinstance(pose, torch.Tensor):
             mean = torch.as_tensor(self.pose_mean, dtype=pose.dtype, device=pose.device)
             std = torch.as_tensor(self.pose_std, dtype=pose.dtype, device=pose.device)
@@ -75,6 +103,7 @@ class MotionNormalizer:
         return (pose * self.pose_std) + self.pose_mean
 
     def normalize_trans(self, trans: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
+        """Maps root translations (or velocities) to zero mean and unit variance."""
         if isinstance(trans, torch.Tensor):
             mean = torch.as_tensor(self.trans_mean, dtype=trans.dtype, device=trans.device)
             std = torch.as_tensor(self.trans_std, dtype=trans.dtype, device=trans.device)
@@ -82,6 +111,7 @@ class MotionNormalizer:
         return (trans - self.trans_mean) / self.trans_std
 
     def denormalize_trans(self, trans: torch.Tensor | np.ndarray) -> torch.Tensor | np.ndarray:
+        """Inverts normalize_trans."""
         if isinstance(trans, torch.Tensor):
             mean = torch.as_tensor(self.trans_mean, dtype=trans.dtype, device=trans.device)
             std = torch.as_tensor(self.trans_std, dtype=trans.dtype, device=trans.device)
@@ -90,7 +120,18 @@ class MotionNormalizer:
 
 
 class BaseSMPLDataset(Dataset):
-    """Shared base dataset managing data loading, metadata resolution, and subject-exclusive splitting."""
+    """Loads the sequences and does the work that both datasets share.
+
+    Reads the preprocessed sequences, the severity labels and the walking-strata labels, drops sequences that are
+    too short, splits the rest by patient (the split is cached per process) and keeps the sequences of `mode` in
+    `valid_keys`. When normalisation is on and no normaliser is given, one is fitted on the training sequences.
+    Subclasses fill `window_indices`, a list of (sequence key, start frame) pairs.
+
+    Args:
+        cfg: Experiment config (see protocol.yaml). The `data`, `windowing` and `training` sections are used.
+        mode: "train", "eval" or "test", or "all" for every valid sequence without a split.
+        normalizer: Normaliser fitted on the training set. Pass it for eval and test.
+    """
 
     def __init__(self, cfg: dict, mode: str = "train", normalizer: MotionNormalizer | None = None):
         super().__init__()
@@ -209,7 +250,11 @@ class BaseSMPLDataset(Dataset):
             )
 
     def _filter_valid_sequences(self, all_keys: list[str]) -> tuple[list[str], list[str], list[str]]:
-        """Pre-filters candidate pool to sequences yielding valid motion canvases."""
+        """Drops sequences shorter than one window and, if `filter_z_travel` is on, sequences that barely move.
+
+        Returns:
+            Tuple (valid keys, keys dropped as too short, keys dropped for too little travel).
+        """
         valid_seq_keys, discarded_short, discarded_no_travel = [], [], []
         for key in all_keys:
             num_frames = self.pose_data[key].shape[0]
@@ -228,7 +273,16 @@ class BaseSMPLDataset(Dataset):
         return valid_seq_keys, discarded_short, discarded_no_travel
 
     def window_stratum(self, key: str, start_idx: int, length: int) -> str:
-        """Stratum of a training window on exactly its own frames; eval/test use the label of the evaluated window."""
+        """Walking stratum of one window.
+
+        Training windows are labelled on their own frames. Eval and test windows use the stored label of the
+        recording's evaluated window (its first 200 frames).
+
+        Args:
+            key: Sequence key.
+            start_idx: First frame of the window.
+            length: Window length in frames, cut at the end of the sequence.
+        """
         if self.mode != "train":
             return self.key_to_stratum[normalize_clip_key(key)]
         length = min(length, self.trans_data[key].shape[0] - start_idx)
@@ -240,6 +294,7 @@ class BaseSMPLDataset(Dataset):
         return self._window_strata[item]
 
     def get_severity(self, idx: int) -> int:
+        """UPDRS gait class (0-3) of the sequence that window `idx` belongs to."""
         key = self.window_indices[idx][0]
         base_key = normalize_clip_key(key)
         return self.key_to_severity.get(base_key, 0)
@@ -350,7 +405,11 @@ class BaseSMPLDataset(Dataset):
 
 
 class SMPLDataset(BaseSMPLDataset):
-    """Dataset for Autoregressive Windowed Flow (AR-WG) with sliding windows."""
+    """Fixed-length windows of the sequences (stride `step_size`), for training the autoregressive model.
+
+    The first `prefix_length` frames of each window are the observed prefix. In training, windows of rare walking
+    strata are repeated (`strata_oversampling`).
+    """
 
     def __init__(self, cfg: dict, mode: str = "train", normalizer: MotionNormalizer | None = None):
         super().__init__(cfg, mode=mode, normalizer=normalizer)
@@ -447,7 +506,12 @@ class SMPLDataset(BaseSMPLDataset):
 
 
 class FullSequenceSMPLDataset(BaseSMPLDataset):
-    """Dataset for One-Shot Padded Flow (OS-SG) and AR-WG Evaluation."""
+    """One whole sequence per sample, padded to `max_sequence_len` frames.
+
+    Used for one-shot training and for all evaluation and testing, also of the autoregressive model. Each sample has
+    a `pad_mask` (True on padding) and a `cond_mask` (True on the `prefix_length` observed frames). In training, a
+    sequence longer than `max_sequence_len` gives several overlapping samples (stride `full_seq_step_size`).
+    """
 
     def __init__(self, cfg: dict, mode: str = "train", normalizer: MotionNormalizer | None = None):
         super().__init__(cfg, mode=mode, normalizer=normalizer)
@@ -681,7 +745,13 @@ class OverfitWrapper(Dataset):
 
 
 def get_dataloader(cfg: dict, mode: str = "train", normalizer: MotionNormalizer | None = None) -> DataLoader:
-    """Entry point factory creating train, eval, and test DataLoaders."""
+    """Builds the DataLoader of one split.
+
+    Training with `generation_mode: ar_rollout` uses fixed-length windows (`SMPLDataset`). Every other case uses
+    whole padded sequences (`FullSequenceSMPLDataset`). With `training.overfit_severity_class >= 0` the dataset
+    is wrapped in `OverfitWrapper`. When normalisation is on, the eval and test loaders need the normaliser of
+    the training set (`train_loader.dataset.normalizer`).
+    """
     normalize_enabled = (
         cfg["data"].get("normalize", False)
         or cfg["data"].get("normalize_pose", False)

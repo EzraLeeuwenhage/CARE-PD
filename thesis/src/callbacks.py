@@ -1,3 +1,5 @@
+"""Training callbacks: console progress and the periodic evaluation that logs plots and example walks to W&B."""
+
 import json
 import random
 import time
@@ -45,6 +47,7 @@ class EpochAndValPrintCallback(Callback):
         self.val_interval = val_interval
 
     def on_train_epoch_end(self, trainer, pl_module):
+        """Prints the training loss and learning rate every `train_interval` epochs."""
         epoch = trainer.current_epoch + 1
         if epoch % self.train_interval == 0:
             loss = trainer.callback_metrics.get("train/loss_total")
@@ -55,6 +58,12 @@ class EpochAndValPrintCallback(Callback):
             print(f"Epoch {epoch:03d} | Train Loss: {loss_val} | LR: {current_lr:.2e}")
 
     def on_validation_end(self, trainer, pl_module):
+        """Prints the validation metrics every `val_interval` epochs.
+
+        These are the joint angle error, the translation error, the W1 distance on classes 0-2 and, for the joint model,
+        the label accuracy. It runs on `on_validation_end` and not `on_validation_epoch_end`, because the model logs
+        `val_dist/*` in its own epoch-end hook, which runs after the hooks of the callbacks.
+        """
         # on_validation_end (not on_validation_epoch_end): the model logs val_dist/* in its own
         # on_validation_epoch_end hook, which runs after the callbacks' hook of the same name
         epoch = trainer.current_epoch + 1
@@ -372,6 +381,12 @@ class WandBEvaluationCallback(Callback):
             )
 
     def on_validation_epoch_end(self, trainer, pl_module):
+        """Evaluates and visualises generated walks at the scheduled epochs.
+
+        Runs once before training (the untrained model) and at the epochs in `eval_epochs` (or every `eval_interval`
+        epochs). It samples the anchor sequences on the first call, evaluates the generated distributions and logs
+        plots and example GIFs to W&B.
+        """
         if trainer.sanity_checking:
             return
 

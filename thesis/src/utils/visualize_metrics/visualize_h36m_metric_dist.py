@@ -1,3 +1,5 @@
+"""Figures that compare the H36M gait features of generated and ground-truth sequences."""
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -8,10 +10,10 @@ import seaborn as sns
 # COMBINED COMPARISON PLOTS
 # ---------------------------------------------------------
 def prepare_combined_dataframe(gt_data, gen_data):
-    """
-    Merges ground-truth and generated data dicts into one dataframe.
-    Iterates over the union of classes so classes with only GT or only Gen data
-    are still included in the visualization.
+    """Merges ground-truth and generated data dicts into one dataframe.
+
+    It iterates over the union of the classes, so classes that exist only in the ground truth or only in the
+    generated data are still shown.
     """
     records = []
 

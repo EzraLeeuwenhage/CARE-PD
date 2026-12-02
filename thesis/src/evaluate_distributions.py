@@ -1,15 +1,21 @@
+"""Distances between the distributions of generated and ground-truth gait features."""
+
 import numpy as np
 import pandas as pd
 from scipy.stats import energy_distance, ks_2samp, wasserstein_distance
 
 
 class DistributionComparator:
+    """Distances between two samples of one gait feature.
+
+    Provides the Wasserstein distance (also divided by the ground-truth standard deviation), the energy distance
+    and the Kolmogorov-Smirnov statistic.
+
+    Args:
+        metrics_to_compare: Names of the features to compare. None compares every available feature.
+    """
+
     def __init__(self, metrics_to_compare=None):
-        """
-        Args:
-            metrics_to_compare (list): List of string metric names to compare.
-                                       If None, computes for all available metrics.
-        """
         self.metrics = metrics_to_compare
 
     def _format_results_to_dataframe(self, results):

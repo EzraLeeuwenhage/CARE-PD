@@ -1,3 +1,10 @@
+"""Spatio-temporal transformer that predicts the velocity field of a walk (the network of the thesis).
+
+Each frame is split into 25 tokens (24 joints and the root translation). Blocks alternate attention over the
+joints of one frame with attention over the frames of one joint. The flow time, the class and a descriptor
+of the observed prefix frames condition every block through adaptive layer norm.
+"""
+
 import math
 
 import torch
@@ -8,10 +15,11 @@ from thesis.src.model_backbones import SinusoidalEmbedding
 
 
 class PrefixFeatureExtractor(nn.Module):
-    """
-    Extracts an 18-dim shift-invariant kinematic & log-variance descriptor vector
-    strictly from the observed conditioning prefix [:prefix_len] on GPU.
-    Standardizes each feature independently across the dataset via BatchNorm1d.
+    """Describes the observed prefix frames with 18 numbers.
+
+    The descriptor mixes root velocity and its change, spread of the leg and pelvis rotations, left-right
+    asymmetry and spine lean. It is invariant to shifts of the walk and is standardised per feature with
+    BatchNorm1d. It only looks at the first `prefix_len` frames.
     """
 
     LEG_IDXS = [1, 2, 4, 5, 7, 8]  # L/R Hip (1,2), Knee (4,5), Ankle (7,8)
@@ -33,6 +41,15 @@ class PrefixFeatureExtractor(nn.Module):
         self.norm = nn.BatchNorm1d(self.out_dim, eps=1e-4, momentum=0.05)
 
     def forward(self, pose: torch.Tensor, trans: torch.Tensor) -> torch.Tensor:
+        """Computes the descriptor.
+
+        Args:
+            pose: Poses, shape (B, T, 24, D). Only the first `prefix_len` frames are used.
+            trans: Root translations or velocities, shape (B, T, 3).
+
+        Returns:
+            Standardised descriptor, shape (B, 18).
+        """
         p = pose[:, : self.prefix_len].detach()  # (B, P, 24, D_pose)
         v = trans[:, : self.prefix_len].detach()  # (B, P, 3)
         B, P = p.shape[0], p.shape[1]
@@ -116,10 +133,11 @@ class PrefixFeatureExtractor(nn.Module):
 
 
 class SpatialTemporalBlock(nn.Module):
-    """Factored Spatio-Temporal Transformer Block:
-    1. Spatial MHSA across J=25 tokens (learns full-body posture & cross-limb coupling).
-    2. Temporal MHSA across T frames (learns trajectory dynamics & direct prefix anchoring).
-    3. Feed-Forward Network.
+    """Transformer block with attention over joints, then over frames, then a feed-forward layer.
+
+    Spatial attention runs over the 25 tokens of one frame (posture and coupling of limbs), temporal attention
+    over the T frames of one token (dynamics and anchoring to the prefix). The conditioning vector sets scale and
+    shift of each stage (adaptive layer norm, initialised at zero).
     """
 
     def __init__(self, dim, num_heads=8):
@@ -142,6 +160,14 @@ class SpatialTemporalBlock(nn.Module):
         nn.init.zeros_(self.mod_proj.bias)
 
     def forward(self, x, w, key_pad_mask=None, pad_mask=None):
+        """Applies the three stages.
+
+        Args:
+            x: Tokens, shape (B, T, J, D).
+            w: Conditioning vector, shape (B, D).
+            key_pad_mask: Optional padding mask for the temporal attention, shape (B * J, T).
+            pad_mask: Optional frame padding mask (B, T), used when `key_pad_mask` is not given.
+        """
         B, T, J, D = x.shape
 
         mods = self.mod_proj(w).view(B, 1, 1, 6, D)
@@ -172,7 +198,12 @@ class SpatialTemporalBlock(nn.Module):
 
 
 class SpatioTemporalBackbone(nn.Module):
-    """Factored Spatio-Temporal Flow-Matching Backbone with Balanced Prefix Conditioning."""
+    """Spatio-temporal flow-matching network with conditioning on time, class and prefix.
+
+    Args:
+        cfg: Experiment config. The `model`, `data`, `windowing` and `training` sections are used (hidden size,
+            heads, layers, number of joints, pose representation, prefix conditioning).
+    """
 
     def __init__(self, cfg):
         super().__init__()
@@ -252,6 +283,20 @@ class SpatioTemporalBackbone(nn.Module):
         nn.init.zeros_(self.out_trans.bias)
 
     def forward(self, x_tau_dict, tau, severity_score, cond_mask=None, pad_mask=None, **kwargs):
+        """Predicts the velocity field of a noisy motion state.
+
+        Args:
+            x_tau_dict: Noisy state {"pose": (B, T, 24, D), "trans": (B, T, 3)} at flow time `tau`.
+            tau: Flow time in [0, 1], shape (B,).
+            severity_score: Class (or current label state of the joint model), shape (B,).
+            cond_mask: Optional (B, T) mask, True on the observed prefix frames.
+            pad_mask: Optional (B, T) mask, True on padded frames.
+            **kwargs: Ignored. They let the model pass the same arguments to all backbones.
+
+        Returns:
+            Dict with `pose`, `trans` and, for the joint model, `latent` (B, D): the mean over valid frames, which
+            the label head reads.
+        """
         pose = x_tau_dict["pose"]  # (B, T, 24, pose_dim)
         trans = x_tau_dict["trans"]  # (B, T, 3)
         B, T = pose.shape[0], pose.shape[1]

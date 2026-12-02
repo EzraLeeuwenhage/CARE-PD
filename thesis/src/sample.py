@@ -1,3 +1,5 @@
+"""Generates walks with a trained model for a whole data loader, and classifies walks with the joint model."""
+
 import numpy as np
 import torch
 from tqdm.auto import tqdm
@@ -17,7 +19,22 @@ def generate_trajectories(
     is_joint_model=False,
     force_joint_conditioning=False,
 ):
-    """Generates synthetic dataset using model and dataloader."""
+    """Generates one walk per ground-truth sequence of `dataloader` and collects both.
+
+    Args:
+        model: Trained conditional or joint model.
+        dataloader: Loader of the sequences to continue (the observed prefix is taken from them).
+        num_steps: Number of integration steps of the flow.
+        device: Device to run on.
+        max_batches: Stop after this many batches (-1: all).
+        desc: Label of the progress bar.
+        is_joint_model: The model also generates the class.
+        force_joint_conditioning: Joint model: fix the class to the true one (generate only the motion).
+
+    Returns:
+        Dict with `gt` and `gen` ({"pose", "trans"} lists of unpadded sequences in physical space), `severities`,
+        `gen_severities`, `prior_severities`, `gen_label_probs` and `keys`.
+    """
     model.eval()
 
     all_gt_pose, all_gt_trans = [], []
@@ -82,16 +99,16 @@ def generate_trajectories(
             all_gen_label_probs.extend(label_probs.cpu().tolist())
 
         if is_joint_model and force_joint_conditioning:
-            # MGM-Cond: Force the severity score to match the ground truth prefix
+            # Joint model with the class fixed: the severity is forced to the ground-truth class
             all_prior_severities.extend(batch["severity"].cpu().tolist())
             all_gen_severities.extend(gen_labels.cpu().tolist())
 
         elif is_joint_model and not force_joint_conditioning:
-            # MGM-Joint: Let the model predict its own severity score via jump process
+            # Joint model: the model generates its own class with the jump process
             all_prior_severities.extend(y_0_prior.cpu().tolist())
             all_gen_severities.extend(gen_labels.cpu().tolist())
         else:
-            # CFM-Cond: Standard conditional model
+            # Conditional model: the class is the ground-truth class
             all_prior_severities.extend(batch["severity"].cpu().tolist())
             all_gen_severities.extend(batch["severity"].cpu().tolist())
 
@@ -114,11 +131,14 @@ def generate_trajectories(
 
 @torch.no_grad()
 def classify_with_oracle_motion(model, dataloader, num_steps, device, prefix="oracle_labels", desc="Classifying"):
-    """Joint model as a severity classifier over a (one-shot) dataloader: labels are generated while the motion
-    follows the training interpolant to the GT motion (JointBaselineModel._run_oracle_label_inference).
+    """Uses the joint model as a classifier: labels are generated while the motion follows the ground truth.
 
-    Measures what the label head learned about p(label | motion), separate from the quality of generated motion.
-    Returns (label diagnostics with `prefix`, {"y_true", "y_pred", "y_prob", "keys"}).
+    The motion follows the training interpolant to the ground-truth motion (see
+    JointBaselineModel._run_oracle_label_inference). This measures what the label head learned about
+    p(label | motion), apart from the quality of generated motion.
+
+    Returns:
+        Tuple (label diagnostics with the prefix `prefix`, {"y_true", "y_pred", "y_prob", "keys"}).
     """
     model.eval()
     y_true, y_pred, y_prob, keys = [], [], [], []

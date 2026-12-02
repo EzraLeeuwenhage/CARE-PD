@@ -1,3 +1,5 @@
+"""Metrics of SMPL pose sequences: joint angle error and clinical gait features from the angular-speed spectrum."""
+
 import json
 import os
 from collections import defaultdict
@@ -11,6 +13,18 @@ from thesis.src.utils.geometry_utils import pose_to_rmat
 
 
 class SMPLEvaluator:
+    """Evaluates SMPL pose sequences.
+
+    Computes the mean per-joint angular error (MPJAE) as the geodesic distance between rotations, and three
+    clinical features from the spectrum of the joint angular speed: ankle bradykinesia, spine rigidity and wrist
+    smoothness.
+
+    Args:
+        fps: Frame rate of the sequences.
+        nfft: Length of the FFT used for the spectra.
+        num_workers: Number of parallel workers.
+    """
+
     def __init__(self, fps: int = 30, nfft: int = 2048, num_workers: int = 4):
         """Evaluator for SMPL pose sequences using SO(3) Geodesic Distance and Clinical Gait Metrics."""
         self.fps = fps
@@ -109,10 +123,11 @@ class SMPLEvaluator:
     # CLINICAL GAIT METRICS (BRADYKINESIA, RIGIDITY, SMOOTHNESS)
     # -------------------------------------------------------------
     def compute_clinical_metrics(self, seq_pose):
-        """Extracts the 3 core clinical metrics from sequence poses:
-        1. Ankle Bradykinesia: min(L, R) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
-        2. Spine Rigidity: mean(Spine2, Spine3) physical amplitude AUC (0.5–8.0 Hz, deg/s·Hz)
-        3. Wrist Smoothness AUC: max(L, R) relative PSD energy in jitter band (3.0–8.0 Hz, %)
+        """Computes the three clinical features of one sequence from the spectrum of the angular speed.
+
+        1. Ankle bradykinesia: min(L, R) physical amplitude AUC (0.5-8.0 Hz, deg/s*Hz).
+        2. Spine rigidity: mean(Spine2, Spine3) physical amplitude AUC (0.5-8.0 Hz, deg/s*Hz).
+        3. Wrist smoothness AUC: max(L, R) relative PSD energy in the jitter band (3.0-8.0 Hz, %).
         """
         rot_mats = pose_to_rmat(seq_pose)
         if isinstance(rot_mats, torch.Tensor):

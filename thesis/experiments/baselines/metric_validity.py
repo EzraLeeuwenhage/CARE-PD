@@ -1,5 +1,4 @@
-"""
-0b, item 2: do the evaluation features track UPDRS gait severity on real data?
+"""Do the evaluation features track the UPDRS gait severity on real data?
 
 Per feature (all valid sequences, ignoring the split):
   - Kruskal-Wallis H across severity classes, effect size epsilon^2 = H (n + 1) / (n^2 - 1)
@@ -7,10 +6,11 @@ Per feature (all valid sequences, ignoring the split):
   - Spearman rho vs UPDRS class, Holm-corrected p.
   - Patient-level Spearman rho on the median per (patient, class): sequences of one patient are correlated,
     so this is the conservative check.
-Gait features (6 H36M + 5 SMPL) are tested on mobile sequences; the 4 stationary-defined features are also
-tested on stationary sequences (planar displacement < min_z_travel), mirroring the evaluation tracks.
+The gait features (6 H36M + 3 SMPL) are tested on mobile sequences; the 4 features that are defined for
+stationary sequences are also tested on stationary sequences (planar displacement < min_z_travel), mirroring
+the evaluation tracks.
 
-Output: thesis/results/metric_validity/metric_validity.csv + boxplot figures.
+Output: thesis/results/metric_validity/metric_validity.csv and boxplot figures.
 
 Usage: python -m thesis.experiments.baselines.metric_validity [--config PATH]
 """
@@ -48,6 +48,19 @@ def holm(pvals):
 
 
 def test_feature(x, y, pids):
+    """Tests one feature against the UPDRS class.
+
+    Computes Kruskal-Wallis with effect size, the Spearman correlation, and the Spearman correlation on the
+    median per (patient, class).
+
+    Args:
+        x: Feature values.
+        y: UPDRS class per value.
+        pids: Patient ID per value.
+
+    Returns:
+        Dict with the counts, test statistics and p-values.
+    """
     ok = np.isfinite(x)
     x, y, pids = x[ok], y[ok], pids[ok]
     counts = {int(c): int((y == c).sum()) for c in np.unique(y)}
@@ -69,6 +82,7 @@ def test_feature(x, y, pids):
 
 
 def plot_boxes(df_long, features, title, path):
+    """Draws one boxplot per feature, split by UPDRS class, and saves the figure."""
     cols = 4
     rows = int(np.ceil(len(features) / cols))
     fig, axes = plt.subplots(rows, cols, figsize=(4.2 * cols, 3.6 * rows), squeeze=False)
@@ -88,6 +102,7 @@ def plot_boxes(df_long, features, title, path):
 
 
 def main():
+    """Tests every feature on the mobile sequences (and the stationary ones where defined) and writes the results."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     args = parser.parse_args()

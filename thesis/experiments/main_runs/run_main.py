@@ -1,23 +1,23 @@
-"""
-Main runs (Exp 1-3) and the alpha_label sweep (Exp 0), on top of thesis/experiments/protocol.yaml.
+"""Trains the main models of the thesis and runs the alpha_label sweep, on top of `protocol.yaml`.
 
-MAIN_PROTOCOL: a fixed budget of 50k optimizer steps instead of epochs (AR and one-shot have different epoch sizes),
-35 validations spread over training, W&B evaluation callback at the end only, auto-resume after a disconnect.
-  cond_oneshot   conditional, one-shot        Exp 1 + reference for Exp 2/3
-  joint_oneshot  joint, one-shot              Exp 2/3 + label dynamics (use the alpha_label chosen in the sweep)
-  cond_ar        conditional, AR rollout      Exp 1
+Main runs (`--group main`) train for a fixed budget of 50k optimizer steps (autoregressive and one-shot training
+have different epoch sizes), validate 35 times, and resume automatically after a disconnect:
+  cond_oneshot   conditional model, one-shot generation
+  joint_oneshot  joint model (motion and label), one-shot generation, with the alpha_label chosen by the sweep
+  cond_ar        conditional model, autoregressive rollout
 
-SWEEP_PROTOCOL: joint one-shot, 10k steps, 10 validations, selection on the eval split only (no test phase,
-writes val_metrics.json). Summarize with main_runs/summarize_alpha_sweep.py.
+The sweep (`--group sweep`) trains the joint one-shot model with 5 alpha_label values x 3 seeds for 10k steps
+each. Runs are selected on the eval split only; there is no test phase and `val_metrics.json` is written.
 
-Outputs: CARE-PD/thesis/data/processed/Main-<name>/ (checkpoints/, test_metrics.json or val_metrics.json, saved
-test generations). A run whose metrics file exists is skipped; an interrupted run resumes from last.ckpt.
+Each run writes its checkpoints, metrics file and saved test generations to
+thesis/data/processed/Main-<name>/. A run whose metrics file exists is skipped, and an interrupted run resumes
+from `last.ckpt`.
 
-Usage:
+Usage (from the repository root):
   python -m thesis.experiments.main_runs.run_main --list
-  python -m thesis.experiments.main_runs.run_main --smoke --group main      # tiny end-to-end check
-  python -m thesis.experiments.main_runs.run_main --group sweep             # Exp 0, 5 alphas x 3 seeds, ~20 min each
-  python -m thesis.experiments.main_runs.run_main --name cond_oneshot       # ~2.5 h each
+  python -m thesis.experiments.main_runs.run_main --smoke --group main     # tiny end-to-end check
+  python -m thesis.experiments.main_runs.run_main --group sweep            # about 20 min per run
+  python -m thesis.experiments.main_runs.run_main --name cond_oneshot      # about 2.5 h per run
   python -m thesis.experiments.main_runs.run_main --name joint_oneshot --alpha_label 0.005
   python -m thesis.experiments.main_runs.run_main --name cond_ar
   python -m thesis.experiments.main_runs.run_main --name cond_oneshot --resume_from best   # after a divergence
@@ -80,10 +80,15 @@ SMOKE_EXTRA = {"training.total_steps": None}
 
 
 def group_of(name):
+    """Name of the group ('main' or 'sweep') that contains the run `name`."""
     return next(g for g, (runs, _) in GROUPS.items() if name in runs)
 
 
 def build_main_cfg(base_cfg, name, smoke=False, alpha_label=None):
+    """Builds the config of one run: protocol.yaml, the protocol of its group and the run's own overrides.
+
+    `alpha_label` replaces the value of `joint_oneshot` (the value chosen by the sweep).
+    """
     runs, protocol = GROUPS[group_of(name)]
     cfg = build_cfg(base_cfg, name, smoke, runs=runs, protocol=protocol, run_prefix=RUN_PREFIX, wandb_group=WANDB_GROUP)
     if alpha_label is not None and name == "joint_oneshot":
@@ -94,6 +99,7 @@ def build_main_cfg(base_cfg, name, smoke=False, alpha_label=None):
 
 
 def main():
+    """Runs one run (`--name`) or a whole group (`--group`, each run in its own process), or lists them (`--list`)."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--name", choices=sorted({**MAIN_RUNS, **SWEEP_RUNS}))
@@ -152,8 +158,11 @@ def main():
 
 
 def set_explicit_resume(cfg, resume_from):
-    """Resume from a chosen checkpoint (full trainer state) in a new W&B run; W&B cannot log steps that go backwards.
-    last.ckpt is renamed, so a later auto-resume continues the new attempt and never the diverged one."""
+    """Resumes from a chosen checkpoint (full trainer state) in a new W&B run.
+
+    W&B cannot log steps that go backwards. `last.ckpt` is renamed, so that a later auto-resume continues the new
+    attempt and never the diverged one.
+    """
     ckpt_dir = Path(cfg["paths"]["output_dir"]) / "checkpoints"
     if resume_from == "best":
         candidates = sorted(ckpt_dir.glob("best-*.ckpt"))

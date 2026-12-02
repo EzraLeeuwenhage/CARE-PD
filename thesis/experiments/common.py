@@ -1,15 +1,15 @@
-"""Shared helpers for the experiment scripts (run locally on CPU or on Colab).
+"""Shared helpers for the experiment scripts.
 
 Folder layout:
-  baselines/  GT noise floor, prior-only baselines, clinical validity of the metrics (no training)
-  ablations/  run, aggregate and plot the conditional-model ablations
-  main_runs/  AR vs one-shot and joint vs conditional (50k steps) + the alpha_label sweep
-  analysis/   post-hoc diagnostics on trained runs (class 3, counterfactual labels, strata / dispersion)
+  baselines/  GT noise floor, prior-only baseline, clinical validity of the metrics (no training)
+  ablations/  runs of the conditional-model ablations
+  main_runs/  the main runs (AR vs one-shot, joint vs conditional) and the alpha_label sweep
+  analysis/   analyses of trained runs (AR vs one-shot, counterfactual labels, forced joint evaluation)
   protocol.yaml  the complete configuration of all runs; runs only add their own overrides
 
-Run every script from the repository root (CARE-PD/, on Colab /content/drive/MyDrive/CARE-PD), as
-`python -m thesis.experiments.<folder>.<script>`: the dataset and SMPL paths in the config are relative to it.
-Output, results and checkpoint folders are resolved against REPO_ROOT, so they are found from anywhere.
+Run every script from the repository root, as `python -m thesis.experiments.<folder>.<script>`: the dataset
+and SMPL paths in the config are relative to it. Output, results and checkpoint folders are resolved against
+REPO_ROOT, so they are found from anywhere.
 """
 
 import contextlib
@@ -68,16 +68,19 @@ def saved_run_dirs(config=DEFAULT_CONFIG, include_priors=True):
 
 
 def get_device():
+    """Returns the GPU if there is one, else the CPU."""
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def results_dir(name):
+    """Output folder thesis/results/<name>, created if needed."""
     out = RESULTS_DIR / name
     out.mkdir(parents=True, exist_ok=True)
     return out
 
 
 def save_json(obj, path):
+    """Writes `obj` as indented JSON with sorted keys and prints the path."""
     with open(path, "w") as f:
         json.dump(obj, f, indent=2, sort_keys=True)
     print(f"Saved: {path}")

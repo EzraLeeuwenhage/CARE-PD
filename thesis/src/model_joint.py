@@ -1,3 +1,10 @@
+"""Joint gait-severity model: generates a walk and its severity class together.
+
+The motion follows the flow of the conditional model. The class follows a jump process on the four classes
+(see `ctmc_jump_step`), driven by a second head on the same latent vector. Both are trained together. The
+class can also be fixed to the true one, to generate only the motion (`force_joint_conditioning`).
+"""
+
 import math
 
 import torch
@@ -42,7 +49,14 @@ def ctmc_jump_step(y_current, logits, tau, dt, num_classes):
 
 
 class JointBaselineModel(ConditionalBaselineModel):
-    """Multimodal joint generator model."""
+    """Conditional model extended with a label head, so that class and motion are generated together.
+
+    The total loss is (1 - alpha_label) * motion loss + alpha_label * label cross-entropy, with the motion loss as in
+    ConditionalBaselineModel.
+
+    Args:
+        cfg: Experiment config (see protocol.yaml).
+    """
 
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -67,6 +81,19 @@ class JointBaselineModel(ConditionalBaselineModel):
         )
 
     def forward(self, x_tau_dict, t, y_tau, cond_mask=None, pad_mask=None, **kwargs):
+        """Predicts the velocity field and the class logits of a noisy motion state and a noisy label.
+
+        Args:
+            x_tau_dict: Noisy state {"pose", "trans"} at flow time `t`.
+            t: Flow time, shape (B,).
+            y_tau: Current label state, shape (B,).
+            cond_mask: Optional (B, T) mask, True on the observed prefix frames.
+            pad_mask: Optional (B, T) mask, True on padded frames.
+            **kwargs: Ignored.
+
+        Returns:
+            Tuple (velocity field {"pose", "trans"}, class logits (B, num_classes)).
+        """
         if self.flow_head is None:
             # SpatioTemporalBackbone path
             outputs = self.backbone(x_tau_dict, t, y_tau, cond_mask=cond_mask, pad_mask=pad_mask)
@@ -202,6 +229,11 @@ class JointBaselineModel(ConditionalBaselineModel):
         return loss_pose, loss_trans, loss_label
 
     def training_step(self, batch, batch_idx):
+        """Trains on one batch with the weighted sum of motion loss and label loss.
+
+        The motion loss is (1 - alpha_trans) * pose loss + alpha_trans * translation loss, the total is
+        (1 - alpha_label) * motion loss + alpha_label * label loss.
+        """
         gen_mode = self.cfg["model"].get("generation_mode", "ar_rollout")
 
         if gen_mode == "one_shot":
@@ -529,12 +561,15 @@ class JointBaselineModel(ConditionalBaselineModel):
         return val_mpjae_deg
 
     def on_validation_epoch_start(self):
+        """Clears the trackers for the distribution distances and the label diagnostics."""
         super().on_validation_epoch_start()
         self._val_label_buffer = {"y_true": [], "y_pred": [], "y_prob": []}
 
     def on_validation_epoch_end(self):
-        """Logs distribution-distance metrics and epoch-level label diagnostics
-        (balanced acc, macro F1, QWK, OvR ROC AUC, per-class FP/FN).
+        """Logs the distribution distances and the label diagnostics of the epoch.
+
+        The label diagnostics are balanced accuracy, macro F1, quadratic weighted kappa, one-vs-rest ROC AUC and
+        the per-class false positives and negatives.
         """
         super().on_validation_epoch_end()
         buf = getattr(self, "_val_label_buffer", None)

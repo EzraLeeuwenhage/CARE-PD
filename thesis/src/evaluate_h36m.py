@@ -1,3 +1,5 @@
+"""Gait features of walks in H36M format: heel strikes, step length, walking speed, cadence and ankle clearance."""
+
 import json
 import os
 import pickle
@@ -9,6 +11,17 @@ from scipy.signal import find_peaks
 
 
 class H36MEvaluator:
+    """Computes gait features from sequences of the 17 H36M joints.
+
+    The features are the keys of `metric_keys`. Heel strikes are detected on the ankles first, then step length,
+    walking speeds, cadence and ankle clearance follow from them.
+
+    Args:
+        fps: Frame rate of the sequences.
+        min_z_travel: Sequences whose pelvis moves forward less than this many metres get NaN gait features.
+        num_workers: Number of parallel workers.
+    """
+
     def __init__(self, fps=30, min_z_travel=0.0, num_workers=4):
         self.fps = fps
         self.min_z_travel = min_z_travel
@@ -41,7 +54,7 @@ class H36MEvaluator:
         self.MIN_FRAMES_BETWEEN_STEPS = 1
 
     def _load_dataset(self, filepath):
-        """Loads flat sequence dictionary from .npz or .pkl"""
+        """Loads a flat sequence dictionary from an .npz or .pkl file."""
         data = np.load(filepath, allow_pickle=True)
         if hasattr(data, "files") and len(data.files) == 1 and data.files[0] == "arr_0":
             data = data["arr_0"].item()
@@ -133,10 +146,10 @@ class H36MEvaluator:
 
         # Score candidate heel strikes on methods from Zeni et al. 2008 or Bonci et al. 2022
         def score_candidate(frame, leg):
-            """
-            Scores a candidate heel strike. Higher is better.
-            Currently purely spatial (M1): favors the furthest forward foot.
-            Future: can subtract velocity or Y-coordinate to penalize mid-air/moving feet.
+            """Scores a candidate heel strike, higher is better.
+
+            Currently purely spatial: favours the foot that is furthest forward. It could also subtract velocity or
+            height to penalise a foot that is moving or in the air.
             """
             ap_dist = l_ap_dist[frame] if leg == self.L_ANKLE else r_ap_dist[frame]
             return ap_dist
@@ -179,9 +192,9 @@ class H36MEvaluator:
         return final_strikes
 
     def _extract_sequence_metrics(self, seq_tensor, clip_id="Unknown"):
-        """
-        Extracts the gait metrics in `metric_keys` + sequence length for a single sequence.
-        Assumes seq_tensor shape is (T, 17, 3) and values are in meters.
+        """Extracts the gait metrics in `metric_keys` and the sequence length of one sequence.
+
+        Assumes `seq_tensor` has shape (T, 17, 3) and values in metres.
         """
         if torch.is_tensor(seq_tensor):
             seq = seq_tensor.detach().cpu().numpy()

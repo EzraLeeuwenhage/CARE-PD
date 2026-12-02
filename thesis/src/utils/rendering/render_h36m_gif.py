@@ -1,3 +1,5 @@
+"""Renders H36M skeleton sequences: a three-way GIF (ground truth, prior, generated) and static 3D trails."""
+
 from pathlib import Path
 
 import matplotlib
@@ -25,7 +27,11 @@ def render_three_way_gif(
     gt_severity=None,
     paper=False,
 ):
-    """paper: no figure title (the caption names the anchor), short panel titles, time in seconds."""
+    """Renders ground truth, prior and generated sequence side by side as a GIF.
+
+    `paper=True` gives the thesis style: no figure title (the caption names the anchor), short panel titles and
+    time in seconds.
+    """
     num_frames = min(gt_seq.shape[0], prior_seq.shape[0], gen_seq.shape[0])
 
     # Pool spatial bounds once across all frames and joints
@@ -131,8 +137,11 @@ def render_three_way_gif(
 
 
 def project_ortho(points, elev=12, azim=20):
-    """Orthographic 3D view of points (..., 3) = (forward, height, sideways) onto the screen (..., 2): turned by azim
-    degrees about the vertical axis and seen from elev degrees above, so the walk runs left to right in depth."""
+    """Projects 3D points (..., 3) = (forward, height, sideways) to the screen (..., 2).
+
+    The view is turned by `azim` degrees about the vertical axis and seen from `elev` degrees above, so that the
+    walk runs from left to right.
+    """
     a, e = np.radians(azim), np.radians(elev)
     fwd, up, side = points[..., 0], points[..., 1], points[..., 2]
     sx = fwd * np.cos(a) + side * np.sin(a)
@@ -156,13 +165,28 @@ def render_h36m_trail(
     floor_side=0.6,
     x_min=-0.4,
 ):
-    """Static 3D counterpart of the GIF: per row one sequence, one skeleton every `every` frames, light to dark over
-    time, on a floor with 1 m marks. seqs: list of (T, 17, 3) H36M sequences already aligned so that column 0 =
-    walking direction (starting at 0), column 1 = height, column 2 = sideways. Orthographic projection with the same
-    view and scale in every row, so distances are comparable. No figure title (caption).
-    frame_colors: optional, per row a list with one colour per drawn skeleton (all opaque), instead of the fading trail.
-    annotate: optional callback annotate(ax, row, project) called after a row is drawn; project maps 3D points
-    (..., 3) to the 2D screen of that row (for arrows and labels)."""
+    """Draws walks as static 3D trails: one row per sequence, one skeleton every `every` frames.
+
+    The skeletons go from light to dark over time, on a floor with 1 m marks. All rows share view and scale, so
+    distances are comparable. There is no figure title (the caption names the walk).
+
+    Args:
+        seqs: List of (T, 17, 3) H36M sequences, aligned so that column 0 is the walking direction (starting
+            at 0), column 1 the height and column 2 the sideways direction.
+        titles: Label of each row.
+        colors: Colour of each row.
+        output_path: File to save.
+        every: Draw one skeleton every this many frames.
+        width: Figure width in inches.
+        elev: Camera elevation in degrees.
+        azim: Camera rotation about the vertical axis in degrees.
+        x_max: End of the floor along the walking direction (default: the furthest point plus 0.4 m).
+        frame_colors: Optional per row a list with one opaque colour per drawn skeleton, instead of the fading trail.
+        annotate: Optional callback annotate(ax, row, project), called after a row is drawn. `project` maps 3D
+            points (..., 3) to the 2D screen of that row (for arrows and labels).
+        floor_side: Half width of the floor sideways, or a (low, high) range in metres.
+        x_min: Start of the floor along the walking direction.
+    """
     x_max = x_max or max(float(np.max(s[:, :, 0])) for s in seqs) + 0.4
     # sideways extent of the floor: half width around 0, or a (low, high) range in metres
     z_lo, z_hi = (-floor_side, floor_side) if np.isscalar(floor_side) else floor_side
