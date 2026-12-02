@@ -187,13 +187,6 @@ def mul(dict, scalar):
     return {"pose": dict["pose"] * scalar_pose, "trans": dict["trans"] * scalar_trans}
 
 
-def add_noise(dict, std):
-    return {
-        "pose": dict["pose"] + torch.randn_like(dict["pose"]) * std,
-        "trans": dict["trans"] + torch.randn_like(dict["trans"]) * std,
-    }
-
-
 def generate_x0(
     x1_dict,
     prefix_len,

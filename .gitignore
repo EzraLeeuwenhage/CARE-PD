@@ -79,6 +79,10 @@ thesis/scripts/*
 thesis/scripts/walking_modes/*
 !thesis/scripts/walking_modes/compute_strata_data_split.py
 
+# unused utilities
+thesis/src/utils/smpl_io.py
+thesis/src/utils/rendering/render_smpl_gif.py
+
 # interpretation of run outputs
 thesis/experiments/ablations/aggregate_ablations.py
 thesis/experiments/ablations/plot_ablations.py

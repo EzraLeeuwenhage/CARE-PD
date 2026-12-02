@@ -187,8 +187,3 @@ def generate_adaptive_motion_prior(
         )
 
     return {"pose": pose_0, "trans": trans_0}
-
-
-# Backward-compatible alias
-test_new_prior = generate_adaptive_motion_prior
-generate_trend_motion_prior = generate_adaptive_motion_prior

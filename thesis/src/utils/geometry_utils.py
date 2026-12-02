@@ -126,51 +126,6 @@ def pose_to_rmat(pose_tensor):
         raise ValueError(f"Expected last dimension to be 3 (axis-angle) or 6 (continuous), got {dim}")
 
 
-def forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, device):
-    """
-    Directly converts a single sequence of poses (3D or 6D) and translations
-    to 3D H36M coordinates. Executes entirely in memory without intermediate files.
-    """
-    dim = pose_tensor.shape[-1]
-
-    if dim == 6:
-        # 6D conversion currently requires Numpy/Scipy, so go to CPU
-        smpl_pose = torch.as_tensor(convert_6d_to_3d_axis_angle_smpl(pose_tensor), dtype=torch.float32, device=device)
-    elif dim == 3:
-        # remain on GPU for axis-angle to rotation matrix conversion
-        smpl_pose = torch.as_tensor(pose_tensor, dtype=torch.float32, device=device)
-    else:
-        raise ValueError(f"Unknown pose dimension {dim}")
-
-    T = smpl_pose.shape[0]
-
-    global_orient = smpl_pose[:, 0:1, :].reshape(T, -1)
-    body_pose = smpl_pose[:, 1:24, :].reshape(T, -1)
-    world_trans_t = torch.as_tensor(trans, dtype=torch.float32, device=device)
-
-    betas = torch.zeros((T, 10), device=device)
-    zero_pose = torch.zeros((T, 3), device=device)
-    zero_hand = torch.zeros((T, 15, 3), device=device)
-
-    with torch.no_grad():
-        out = smpl_model(
-            betas=betas,
-            body_pose=body_pose,
-            global_orient=global_orient,
-            jaw_pose=zero_pose,
-            leye_pose=zero_pose,
-            reye_pose=zero_pose,
-            left_hand_pose=zero_hand,
-            right_hand_pose=zero_hand,
-            expression=betas,
-        )
-
-        vertices_world = out.vertices + world_trans_t[:, None, :]
-        h36m_joints = vertices2joints(h36m_regressor, vertices_world)
-
-    return h36m_joints.cpu().numpy()
-
-
 def batched_forward_to_h36m(pose_tensor, trans, smpl_model, h36m_regressor, device, chunk_frames=2048):
     """
     High-throughput batched forward mapping of SMPL poses and translations to H36M joints.

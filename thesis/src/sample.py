@@ -1,24 +1,8 @@
-from pathlib import Path
-
 import numpy as np
 import torch
 from tqdm.auto import tqdm
 
 from thesis.src.utils.pipeline_utils import compute_label_diagnostics, unpack_inference_outputs
-
-
-def save_generated_to_npz(full_seq_pose, full_seq_trans, output_dir, filename="generated_PD_walk.npz"):
-    out_path = Path(output_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    full_path = out_path / filename
-
-    pose_np = full_seq_pose.squeeze(0).cpu().detach().numpy()  # (Total_T, 24, D)
-    trans_np = full_seq_trans.squeeze(0).cpu().detach().numpy()  # (Total_T, 3)
-
-    np.savez(full_path, pose=pose_np, trans=trans_np)
-    print(f"\nSuccessfully saved generated sequence to: {full_path}")
-    print(f"Saved Pose Shape:  {pose_np.shape}")
-    print(f"Saved Trans Shape: {trans_np.shape}")
 
 
 @torch.no_grad()
