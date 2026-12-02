@@ -26,6 +26,7 @@ from thesis.src.evaluate_distributions import DistributionComparator
 from thesis.src.evaluate_h36m import H36MEvaluator
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.generate_prior import generate_motion_prior
+from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.utils.geometry_utils import batched_forward_to_h36m
 from thesis.src.utils.rendering.render_h36m_gif import render_three_way_gif
 from thesis.src.utils.visualization_utils import (
@@ -410,10 +411,8 @@ def format_and_convert(data_dict, cfg, is_joint_model=False, save_to_disk=False)
     gen_sevs_list = data_dict["gen_severities"] if is_joint_model else data_dict["severities"]
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    smpl_model = SMPL(model_path="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl", num_betas=10).eval().to(device)
-    h36m_regressor = torch.tensor(
-        np.load("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"), dtype=torch.float32
-    ).to(device)
+    smpl_model = SMPL(model_path=SMPL_MODEL_PATH, num_betas=10).eval().to(device)
+    h36m_regressor = torch.tensor(np.load(H36M_REGRESSOR_PATH), dtype=torch.float32).to(device)
 
     gt_h36m_all = batched_forward_to_h36m(
         data_dict["gt"]["pose"], data_dict["gt"]["trans"], smpl_model, h36m_regressor, device

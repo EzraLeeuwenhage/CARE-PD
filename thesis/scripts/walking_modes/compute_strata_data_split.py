@@ -27,32 +27,23 @@ from thesis.src.dataloader import (
     normalize_clip_key,
     verify_no_patient_leakage,
 )
+from thesis.src.paths import CANONICAL_3D_PATH, SEVERITY_LABELS_PATH, STRATA_LABELS_PATH
 from thesis.src.utils.pipeline_utils import load_config
+from thesis.src.walking_strata import STRATA
 
-DATA_PATH = Path("thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz")
-STRATA_JSON = Path("thesis/data/metadata/walking_strata_labels_200f.json")
-LABELS_JSON = Path("thesis/data/metadata/pd_gam_labels.json")
 MIN_FRAMES = 60
 
-ALL_STRATA = [
-    "Steady_Mobile",
-    "Strictly_Stationary",
-    "Sustained_Shuffling",
-    "Mixed_Oscillation",
-    "Gait_Termination",
-    "Gait_Initiation",
-]
 SPLIT_CANDIDATES = [(0.1, 0.2), (0.2, 0.2), (0.15, 0.15)]
 SHARED_EVAL_SEVERITIES = (3,)  # test sequences of these classes are also copied into eval
 
 
 def load_metadata():
-    with open(STRATA_JSON) as f:
+    with open(STRATA_LABELS_PATH) as f:
         key_to_stratum = json.load(f)
-    with open(LABELS_JSON) as f:
+    with open(SEVERITY_LABELS_PATH) as f:
         meta = json.load(f)
         key_to_sev = meta.get("key_to_severity", meta)
-    with np.load(DATA_PATH, allow_pickle=True) as npz:
+    with np.load(CANONICAL_3D_PATH, allow_pickle=True) as npz:
         keys = [k for k in npz.files if not k.endswith("_trans") and npz[k].shape[0] >= MIN_FRAMES]
     return keys, key_to_stratum, key_to_sev
 
@@ -67,7 +58,7 @@ def print_patient_table(keys, key_to_stratum, key_to_sev):
     print("=" * 100)
     print(
         f"{'PID':>4} {'Seqs':>5} | {'Sev0':>4} {'Sev1':>4} {'Sev2':>4} {'Sev3':>4} | "
-        + " ".join(f"{s[:8]:>8}" for s in ALL_STRATA)
+        + " ".join(f"{s[:8]:>8}" for s in STRATA)
     )
     print("-" * 100)
     for p in sorted(patient_to_seqs):
@@ -78,7 +69,7 @@ def print_patient_table(keys, key_to_stratum, key_to_sev):
             f"{p:>4} {len(ks):>5} | "
             + " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
             + " | "
-            + " ".join(f"{str_c.get(s, 0):>8}" for s in ALL_STRATA)
+            + " ".join(f"{str_c.get(s, 0):>8}" for s in STRATA)
         )
     print("=" * 100 + "\n")
 
@@ -104,7 +95,7 @@ def simulate_split_candidates(keys, key_to_stratum, key_to_sev, seed=42):
             sev_c = Counter(key_to_sev.get(normalize_clip_key(k), 0) for k in ks)
             str_c = Counter(key_to_stratum.get(normalize_clip_key(k), "Steady_Mobile") for k in ks)
             sev_str = " ".join(f"{sev_c.get(c, 0):>4}" for c in range(4))
-            rare_str = " ".join(f"{s[:8]}={str_c.get(s, 0):<3}" for s in ALL_STRATA[1:])
+            rare_str = " ".join(f"{s[:8]}={str_c.get(s, 0):<3}" for s in STRATA[1:])
             print(
                 f"  {s_name.upper():<5} | {len(stats[s_name]['patients']):>2} pts {len(ks):>5} seqs | sev {sev_str} | "
                 f"{rare_str}"

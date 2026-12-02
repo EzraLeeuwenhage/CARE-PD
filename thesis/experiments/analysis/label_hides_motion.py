@@ -23,12 +23,9 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
 from thesis.experiments.analysis.gait_data import RQ1_DIR, SEV_FEATURES, load
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, GRID, INK2, SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
-
-INK2, MUTED, GRID, SURFACE = "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-
 
 FEATURE_SETS = {
     "sev": SEV_FEATURES,  # severity-sensitive set (incl. two SMPL rotation features)

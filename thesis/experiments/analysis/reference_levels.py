@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm, wasserstein_distance
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK2, ORANGE, SURFACE
 from thesis.experiments.baselines.gt_noise_floor import patient_splits, sequence_splits, split_w1, summarize
 from thesis.experiments.common import (
     DEFAULT_CONFIG,
@@ -38,8 +39,7 @@ PRIORS = {
     "standard": "thesis/results/prior_baseline/prior_baseline/prior_only_standard",
     "adaptive": "thesis/results/prior_baseline/prior_baseline/prior_only_adaptive",
 }
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#7a7974"
+GREY = "#7a7974"
 
 
 def nw1(ref, gen):

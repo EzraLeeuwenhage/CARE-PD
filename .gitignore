@@ -62,6 +62,7 @@ thesis/experiments/analysis/*
 !thesis/experiments/analysis/label_counterfactual.py
 !thesis/experiments/analysis/label_hides_motion.py
 !thesis/experiments/analysis/network_figure.py
+!thesis/experiments/analysis/plot_style.py
 !thesis/experiments/analysis/reference_levels.py
 !thesis/experiments/analysis/reference_split_figure.py
 !thesis/experiments/analysis/render_3d_figures.py
@@ -76,7 +77,6 @@ thesis/scripts/*
 !thesis/scripts/compute_ankle_height_threshold.py
 !thesis/scripts/walking_modes/
 thesis/scripts/walking_modes/*
-!thesis/scripts/walking_modes/analyse_adaptive_prior.py
 !thesis/scripts/walking_modes/compute_strata_data_split.py
 
 # interpretation of run outputs

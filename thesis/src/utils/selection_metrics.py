@@ -8,6 +8,7 @@ from smplx.body_models import SMPL
 from thesis.src.evaluate_distributions import DistributionComparator
 from thesis.src.evaluate_h36m import H36MEvaluator
 from thesis.src.evaluate_smpl import SMPLEvaluator
+from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.utils.geometry_utils import batched_forward_to_h36m
 
 # H36M gait features per sequence (see H36MEvaluator.metric_keys)
@@ -32,9 +33,6 @@ STATIONARY_IDX = [FEATURES.index(f) for f in STATIONARY_FEATURES]
 
 # Penalty (in GT standard deviations) when the model fails to produce a class / feature that GT has
 MISSING_PENALTY = 10.0
-
-SMPL_MODEL_PATH = "thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl"
-H36M_REGRESSOR_PATH = "thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"
 
 
 class SelectionMetricTracker:

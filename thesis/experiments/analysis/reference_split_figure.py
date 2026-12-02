@@ -13,13 +13,13 @@ Usage:  python -m thesis.experiments.analysis.reference_split_figure
 import matplotlib.pyplot as plt
 import numpy as np
 
+from thesis.experiments.analysis.plot_style import INK, INK2, MUTED, SURFACE
 from thesis.experiments.analysis.reference_levels import load, nw1
 from thesis.experiments.baselines.gt_noise_floor import sequence_splits, split_w1
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 CLS, N_SPLITS, SHOWN = 1, 100, 3
 PATIENT_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#e87ba4", "#8a63d2", "#c9a227"]
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 
 
 class Comparator:

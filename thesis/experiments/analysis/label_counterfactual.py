@@ -21,11 +21,11 @@ import pandas as pd
 import pytorch_lightning as pl
 import torch
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK2, MUTED, SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, get_device, results_dir
 from thesis.src.utils.selection_metrics import STATIONARY_FEATURES, STATIONARY_IDX, SelectionMetricTracker
 
 LABELS = (0, 1, 2, 3)
-INK2, MUTED, GRID, BLUE, SURFACE = "#52514e", "#898781", "#e1e0d9", "#2a78d6", "#fcfcfb"
 
 
 def find_checkpoint(cfg):

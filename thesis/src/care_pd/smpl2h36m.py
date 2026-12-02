@@ -33,6 +33,7 @@ from thesis.src.care_pd.conversion_utils import (
     _DEVICE,
     generate_smpl_in_world,
 )
+from thesis.src.paths import H36M_REGRESSOR_PATH, PD_GAM_PKL_PATH, SMPL_MODEL_PATH
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
@@ -113,8 +114,8 @@ def convert_smpl_to_h36m(input_filename, output_dir=None, output_filename=None):
     cfg = SimpleNamespace()
 
     cfg.output_filename = output_filename
-    cfg.H36M_J_REG = Path("./thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy")
-    cfg.MODEL_PATH = Path("./thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl")
+    cfg.H36M_J_REG = Path(H36M_REGRESSOR_PATH)
+    cfg.MODEL_PATH = Path(SMPL_MODEL_PATH)
     cfg.DATA_DIR = input_path
 
     # Use provided output directory, or default to the relative ../../h36m path
@@ -144,9 +145,7 @@ def convert_smpl_to_h36m(input_filename, output_dir=None, output_filename=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Convert SMPL .pkl sequences to H36M .npz format.")
-    parser.add_argument(
-        "-i", "--input", type=str, default="thesis/data/raw/PD-GaM/PD-GaM.pkl", help="Path to the input SMPL .pkl file."
-    )
+    parser.add_argument("-i", "--input", type=str, default=PD_GAM_PKL_PATH, help="Path to the input SMPL .pkl file.")
     parser.add_argument(
         "-o",
         "--output",

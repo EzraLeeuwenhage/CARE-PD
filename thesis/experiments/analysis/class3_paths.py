@@ -12,7 +12,8 @@ import argparse
 import matplotlib.pyplot as plt
 
 from thesis.experiments.analysis.gait_data import RQ1_DIR, aligned_path, load
-from thesis.experiments.analysis.walker_plots import INK, INK2, MUTED, SURFACE, style
+from thesis.experiments.analysis.plot_style import INK, INK2, MUTED, SURFACE
+from thesis.experiments.analysis.walker_plots import style
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 COLORS = {"standing still": "#1f9e57", "moving": "#2a78d6"}

@@ -21,11 +21,12 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 from thesis.experiments.analysis.dataset_overview import build_table
+from thesis.experiments.analysis.plot_style import SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 PALETTE = {0: "#5b8def", 1: "#f28e2b", 2: "#59a14f", 3: "#e15759"}
 CLASS_BARS = ["#86b6ef", "#3987e5", "#0d366b"]  # sequences, recordings, patients
-SURFACE, XMAX, CUT = "#fcfcfb", 400, 200
+XMAX, CUT = 400, 200
 
 
 def recording(key):

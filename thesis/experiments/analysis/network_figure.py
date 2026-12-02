@@ -15,10 +15,10 @@ Usage:  python -m thesis.experiments.analysis.network_figure
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK, INK2, MUTED, ORANGE, SURFACE
 from thesis.experiments.common import results_dir
 
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-BLUE, BLUE_L, ORANGE, ORANGE_L, OBS = "#2a78d6", "#d6e6f8", "#eb6834", "#fbe3d8", "#c9c8c2"
+BLUE_L, ORANGE_L, OBS = "#d6e6f8", "#fbe3d8", "#c9c8c2"
 FS = 6.3
 
 

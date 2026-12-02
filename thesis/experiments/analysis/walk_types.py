@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from thesis.experiments.analysis.gait_data import (
+    FPS,
     PREFIX,
     RQ1_DIR,
     aligned_path,
@@ -29,12 +30,11 @@ from thesis.experiments.analysis.gait_data import (
     smoothed_speed,
     stratum_200,
 )
+from thesis.experiments.analysis.plot_style import GRID, INK, INK2, MUTED, SURFACE
 from thesis.experiments.analysis.walker_plots import COLORS_RQ1, STRATA_RQ1, plot_strata, render, render_static, style
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 MOBILE_TYPES = ["steady walking", "gait initiation", "variable gait", "shuffling"]
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-FPS = 30
 
 
 def pick_same_index(seq, seqs_all, sev=2, band=0.15):

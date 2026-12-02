@@ -18,37 +18,26 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, INK, INK2, STRATA_COLORS, SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, repo_path, results_dir
 from thesis.src.dataloader import (
     compute_patient_stratified_splits,
     extract_patient_id,
     load_cached_raw_data,
     normalize_clip_key,
+    walking_strata_label_path,
 )
+from thesis.src.walking_strata import REPORT_NAMES, STRATA
 
-STRATA = ["Steady_Mobile", "Gait_Initiation", "Mixed_Oscillation", "Sustained_Shuffling", "Strictly_Stationary"]
-DISPLAY = {
-    "Steady_Mobile": "steady walking",
-    "Gait_Initiation": "gait initiation",
-    "Mixed_Oscillation": "variable gait",
-    "Gait_Termination": "gait termination",
-    "Sustained_Shuffling": "shuffling",
-    "Strictly_Stationary": "stationary",
-}  # report names; the code keeps the label-file identifiers
-CLASS_COLORS = ["#86b6ef", "#3987e5", "#1c5cab", "#0d366b"]  # sequential blue: severity is ordinal
-STRATA_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#e87ba4", "#008300"]  # fixed per stratum (as in the RQ1 figures)
 DARK_TEXT = {"#86b6ef", "#e87ba4"}  # fills that need dark ink for the count
 SPLITS = ["Full", "Train", "Eval", "Test"]
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 
 
 def build_table(cfg):
     raw = load_cached_raw_data(repo_path(cfg["data"]["smpl_path"]))
     with open(repo_path(cfg["data"]["severity_labels_path"])) as f:
         sev = json.load(f)["key_to_severity"]
-    strata_path = repo_path(cfg["data"]["walking_strata_labels_path"])
-    strata_path = strata_path.parent / f"walking_strata_labels_{cfg['windowing']['max_sequence_len']}f.json"
-    with open(strata_path) as f:
+    with open(repo_path(walking_strata_label_path(cfg))) as f:
         strata = json.load(f)
 
     win, max_len, min_travel = (cfg["windowing"][k] for k in ("total_window_size", "max_sequence_len", "min_z_travel"))
@@ -177,7 +166,7 @@ def stacked(ax, table, col, levels, colors, labels):
 def plot_splits(cls, strat, out_path):
     fig, axes = plt.subplots(2, 1, figsize=(8, 5.6), gridspec_kw={"hspace": 0.75})
     stacked(axes[0], cls, "class", range(4), CLASS_COLORS, [f"class {c}" for c in range(4)])
-    stacked(axes[1], strat, "stratum", STRATA, STRATA_COLORS, [DISPLAY[s] for s in STRATA])
+    stacked(axes[1], strat, "stratum", STRATA, STRATA_COLORS, [REPORT_NAMES[s] for s in STRATA])
     fig.savefig(out_path, dpi=200, facecolor=SURFACE, bbox_inches="tight")
     plt.close(fig)
 
@@ -197,7 +186,7 @@ def plot_cross(cross, out_path):
             color="white" if np.log1p(n) > 0.6 * np.log1p(m.max()) else INK,
         )
     ax.set_xticks(range(4), [f"class {c}" for c in range(4)])
-    ax.set_yticks(range(len(STRATA)), [DISPLAY[s] for s in STRATA])
+    ax.set_yticks(range(len(STRATA)), [REPORT_NAMES[s] for s in STRATA])
     ax.tick_params(length=0)
     for sp in ax.spines.values():
         sp.set_visible(False)

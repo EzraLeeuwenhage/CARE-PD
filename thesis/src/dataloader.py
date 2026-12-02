@@ -304,11 +304,12 @@ def compute_patient_stratified_splits(
     }
 
     # High-level overview table
+    strata_header = f"Strata (of {len(STRATA)})"
     print("\n" + "=" * 104)
     print(f"ZERO-LEAKAGE SUBJECT-EXCLUSIVE DATASET SPLIT (Patients: {len(all_patients)} | Sequences: {total_seqs:,})")
     print("=" * 104)
     print(
-        f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {'Strata (of 6)':<14} | {'Sev Classes':<13} | "
+        f"{'Split':<6} | {'Patients':<9} | {'Sequences (Pct)':<17} | {strata_header:<14} | {'Sev Classes':<13} | "
         f"{'Patient IDs'}"
     )
     print("-" * 104)

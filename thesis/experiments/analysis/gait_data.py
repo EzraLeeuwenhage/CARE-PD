@@ -4,13 +4,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import kruskal
 
-from thesis.experiments.analysis.dataset_overview import DISPLAY
 from thesis.experiments.common import extract_features, load_gt_sequences, results_dir
 from thesis.src import walking_strata
+from thesis.src.paths import SMPL_MODEL_PATH
 from thesis.src.utils.selection_metrics import FEATURES
 
-FPS = 30
-PREFIX = 15  # observed frames
+FPS = walking_strata.FPS
+PREFIX = walking_strata.PREFIX_LEN  # observed frames
 RQ1_DIR = "rq1_evaluation_motivation"
 
 
@@ -26,7 +26,8 @@ STRATUM_PREFERENCE = {"steady walking": 0, "variable gait": 1, "gait initiation"
 def stratum_200(trans, return_stats=False):
     """Report name of the walking stratum of the evaluated window (first 200 frames) of one sequence."""
     label, stats = walking_strata.classify(np.asarray(trans, dtype=np.float64)[: walking_strata.EVAL_LEN])
-    return (DISPLAY[label], stats) if return_stats else DISPLAY[label]
+    name = walking_strata.REPORT_NAMES[label]
+    return (name, stats) if return_stats else name
 
 
 def variable_reason(st):
@@ -84,8 +85,6 @@ def smpl_joints(pose, trans):
     """(T, 24, 3) world joints of one SMPL sequence (neutral shape)."""
     import torch
     from smplx.body_models import SMPL
-
-    from thesis.src.utils.selection_metrics import SMPL_MODEL_PATH
 
     p = torch.as_tensor(pose, dtype=torch.float32).reshape(len(pose), 72)
     with torch.no_grad():

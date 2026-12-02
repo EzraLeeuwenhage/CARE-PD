@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from thesis.src.paths import CANONICAL_3D_PATH, STRATA_LABELS_PATH
+
 STRATA = ["Steady_Mobile", "Gait_Initiation", "Mixed_Oscillation", "Sustained_Shuffling", "Strictly_Stationary"]
 REPORT_NAMES = {
     "Steady_Mobile": "steady walking",
@@ -46,7 +48,7 @@ EVAL_LEN = 200  # evaluated window
 MIN_TRAVEL = 0.65  # m over EVAL_LEN frames: stationary evaluation track (windowing.min_z_travel)
 V_STAT = 0.131  # m/s, standing / postural sway ceiling (freeze detection)
 V_SHUFFLE_MAX = 0.620  # m/s, shuffling ceiling
-LABEL_FILE = Path("thesis/data/metadata/walking_strata_labels_200f.json")
+LABEL_FILE = Path(STRATA_LABELS_PATH)
 
 
 def smoothed_speed(trans, window=SMOOTH_WINDOW, fps=FPS):
@@ -152,7 +154,7 @@ def label_recordings(trans_by_key, min_travel=MIN_TRAVEL):
     return {k: classify_eval_window(t, min_travel) for k, t in trans_by_key.items()}
 
 
-def load_root_positions(npz_path="thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz"):
+def load_root_positions(npz_path=CANONICAL_3D_PATH):
     """{base key: canonical root positions (T, 3)} of every PD-GaM recording, as the dataloader reads them."""
     from thesis.src.dataloader import normalize_clip_key
 

@@ -15,6 +15,7 @@ from thesis.src.dataloader import walking_strata_label_path
 from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.generate_prior import generate_label_prior
 from thesis.src.model_backbones import generate_x0
+from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.sample import generate_trajectories
 from thesis.src.utils.pipeline_utils import (
     evaluate_and_plot_distributions,
@@ -112,10 +113,8 @@ class WandBEvaluationCallback(Callback):
         self.vis_dir = self.cache_dir / "visualizations"
         self.vis_dir.mkdir(parents=True, exist_ok=True)
 
-        self.smpl_model = SMPL(model_path="thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl", num_betas=10).eval()
-        self.h36m_regressor = torch.tensor(
-            np.load("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy"), dtype=torch.float32
-        )
+        self.smpl_model = SMPL(model_path=SMPL_MODEL_PATH, num_betas=10).eval()
+        self.h36m_regressor = torch.tensor(np.load(H36M_REGRESSOR_PATH), dtype=torch.float32)
         self.smpl_evaluator = SMPLEvaluator(fps=30, num_workers=self.num_workers)
         self.selection_tracker = SelectionMetricTracker(min_travel=self.min_z)
 

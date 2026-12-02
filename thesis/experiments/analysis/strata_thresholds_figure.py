@@ -15,10 +15,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
+from thesis.experiments.analysis.plot_style import INK, INK2, MUTED, SURFACE
 from thesis.experiments.common import results_dir
 from thesis.src import walking_strata as ws
 
-INK, INK2, MUTED, SURFACE = "#1f1e1c", "#52514e", "#898781", "#fcfcfb"
 BAR, LINE = "#86b6ef", "#1c5cab"
 
 

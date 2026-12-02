@@ -29,6 +29,7 @@ from thesis.src.care_pd.conversion_utils import (
     quat_to_scipy,
     transform_seq_so_it_has_no_slope_h36m,
 )
+from thesis.src.paths import CANONICAL_3D_PATH, CANONICAL_6D_PATH, H36M_REGRESSOR_PATH, PD_GAM_PKL_PATH, SMPL_MODEL_PATH
 
 
 def canonicalize_smpl_sequence(pose_world, h36m_joints_world, smpl_model, h36m_regressor):
@@ -171,8 +172,8 @@ def validate_canonicalization(gen_3d_path, gen_6d_path, num_samples=100):
     """
     print("\nValidating Generated Datasets")
 
-    gt_3d_path = Path("thesis/data/raw/PD-GaM/3D_SMPL/PD-GaM_3D_SMPL_rot_trans_canonical.npz")
-    gt_6d_path = Path("thesis/data/raw/PD-GaM/6D_SMPL/PD-GaM_6D_SMPL_rot_trans_canonical.npz")
+    gt_3d_path = Path(CANONICAL_3D_PATH)
+    gt_6d_path = Path(CANONICAL_6D_PATH)
 
     for rep, gen_path, gt_path in [("3D", gen_3d_path, gt_3d_path), ("6D", gen_6d_path, gt_6d_path)]:
         if not gt_path.exists():
@@ -248,7 +249,7 @@ if __name__ == "__main__":
         "-i",
         "--input",
         type=str,
-        default="thesis/data/raw/PD-GaM/PD-GaM.pkl",
+        default=PD_GAM_PKL_PATH,
         help="Path to the raw input SMPL .pkl file.",
     )
     parser.add_argument(
@@ -265,8 +266,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     cfg = SimpleNamespace()
-    cfg.H36M_J_REG = Path("thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy")
-    cfg.MODEL_PATH = Path("thesis/data/care_pd_preprocessing/SMPL_NEUTRAL.pkl")
+    cfg.H36M_J_REG = Path(H36M_REGRESSOR_PATH)
+    cfg.MODEL_PATH = Path(SMPL_MODEL_PATH)
     cfg.DATA_DIR = Path(args.input)
     cfg.OUT_PATH = Path(args.output_dir)
     cfg.fps = 30

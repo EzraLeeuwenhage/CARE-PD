@@ -4,17 +4,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import FuncAnimation, PillowWriter
 
-from thesis.experiments.analysis.dataset_overview import CLASS_COLORS, DISPLAY, STRATA, STRATA_COLORS
 from thesis.experiments.analysis.gait_data import FPS, smpl_joints
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, GRID, INK, MUTED, STRATA_COLORS, SURFACE
 from thesis.src.care_pd.visualize_skel_walk_func import SMPL_joint_paths
+from thesis.src.walking_strata import REPORT_NAMES, STRATA
 
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-
-
-STRATA_RQ1 = [DISPLAY[s] for s in STRATA if s != "Gait_Termination"]
+STRATA_RQ1 = [REPORT_NAMES[s] for s in STRATA]
 
 
-COLORS_RQ1 = dict(zip(STRATA_RQ1, [c for s, c in zip(STRATA, STRATA_COLORS) if s != "Gait_Termination"]))
+COLORS_RQ1 = dict(zip(STRATA_RQ1, STRATA_COLORS))
 
 
 def style(ax, axis="both"):

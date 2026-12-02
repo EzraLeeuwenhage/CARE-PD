@@ -16,10 +16,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Circle, FancyArrowPatch
 
+from thesis.experiments.analysis.plot_style import BLUE, GRID, INK, INK2, MUTED, SURFACE
 from thesis.experiments.common import results_dir
 
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
-BLUE, ORANGE, LIGHT = "#2a78d6", "#e8692f", "#dbe8f7"
+ORANGE, LIGHT = "#e8692f", "#dbe8f7"
 
 # Illustrative rates Q(z; y): jump from current class y to class z (neighbouring classes only)
 RATES = {(0, 1): 0.4, (1, 0): 0.3, (1, 2): 0.5, (2, 1): 0.2, (2, 3): 0.6, (3, 2): 0.1}  # (y, z): rate

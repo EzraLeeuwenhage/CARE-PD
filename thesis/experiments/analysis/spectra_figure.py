@@ -15,13 +15,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
 from thesis.experiments.analysis.gait_data import load
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, INK, INK2, MUTED, SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, results_dir
 
 FPS, NFFT = 30, 2048
 L_ANKLE, R_ANKLE, L_WRIST, R_WRIST = 7, 8, 20, 21
-INK, INK2, MUTED, GRID, SURFACE = "#1f1e1c", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 BAND_LOW, BAND_HIGH = "#eef3ea", "#f6ece8"
 
 f = np.fft.rfftfreq(NFFT, d=1.0 / FPS)

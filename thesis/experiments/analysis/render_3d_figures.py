@@ -24,12 +24,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from thesis.experiments.analysis.dataset_overview import CLASS_COLORS
 from thesis.experiments.analysis.gait_data import FPS, RQ1_DIR, selected_sequences
-from thesis.experiments.analysis.walker_plots import MUTED
+from thesis.experiments.analysis.plot_style import CLASS_COLORS, MUTED
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, repo_path, results_dir
+from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.utils.rendering.render_h36m_gif import render_h36m_trail
-from thesis.src.utils.selection_metrics import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 
 SCENARIOS = {
     "typical_by_class": ("typical_by_class.gif", True),
