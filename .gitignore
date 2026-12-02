@@ -53,31 +53,17 @@ thesis/configs/*
 !thesis/configs/spatiotemporal_3d.yaml
 !thesis/configs/overfit_spatiotemporal_3d.yaml
 thesis/experiments/analysis/*
-!thesis/experiments/analysis/class3_paths.py
-!thesis/experiments/analysis/data_lengths_patients.py
-!thesis/experiments/analysis/dataset_overview.py
-!thesis/experiments/analysis/dfm_figures.py
-!thesis/experiments/analysis/gait_data.py
+!thesis/experiments/analysis/ar_vs_oneshot.py
 !thesis/experiments/analysis/joint_forced_eval.py
 !thesis/experiments/analysis/label_counterfactual.py
-!thesis/experiments/analysis/label_hides_motion.py
-!thesis/experiments/analysis/network_figure.py
 !thesis/experiments/analysis/plot_style.py
-!thesis/experiments/analysis/reference_levels.py
-!thesis/experiments/analysis/reference_split_figure.py
-!thesis/experiments/analysis/render_3d_figures.py
-!thesis/experiments/analysis/rotation_flatness.py
-!thesis/experiments/analysis/spectra_figure.py
-!thesis/experiments/analysis/strata_thresholds_figure.py
-!thesis/experiments/analysis/walk_types.py
-!thesis/experiments/analysis/walker_plots.py
 thesis/data_analysis/*
 !thesis/data_analysis/analyze_veering_confounder.py
-thesis/scripts/*
-!thesis/scripts/compute_ankle_height_threshold.py
-!thesis/scripts/walking_modes/
-thesis/scripts/walking_modes/*
-!thesis/scripts/walking_modes/compute_strata_data_split.py
+!thesis/data_analysis/check_data_split.py
+!thesis/data_analysis/compute_ankle_height_threshold.py
+thesis/scripts/
+thesis/visuals_for_paper/
+thesis/colab_runner.ipynb
 
 # unused utilities
 thesis/src/utils/smpl_io.py

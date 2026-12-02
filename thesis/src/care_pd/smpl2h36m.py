@@ -1,4 +1,14 @@
-"""TODO: cite care pd repo for original code, changes marked with 'Adapted'"""
+"""Converts the PD-GaM SMPL sequences to H36M joints in world coordinates.
+
+Adapted from data/preprocessing/smpl2h36m.py of CARE-PD (Adeli et al., NeurIPS 2025,
+https://github.com/TaatiTeam/CARE-PD), which is MIT licensed. The licence text is in LICENSE next to this file.
+The original (about 550 lines) also projects the joints to camera and image coordinates; that part is dropped.
+main_world_only is based on its main_world, convert_smpl_to_h36m is a new wrapper, and the helper functions come
+from conversion_utils.py.
+
+Usage (from the repository root):
+  python -m thesis.src.care_pd.smpl2h36m [-i INPUT.pkl] [-o OUTPUT_DIR] [-f OUTPUT_FILENAME]
+"""
 
 # patch deprecated 'chumpy' package for compatibility with python 3.11+
 import inspect
@@ -36,11 +46,6 @@ from thesis.src.care_pd.conversion_utils import (
 from thesis.src.paths import H36M_REGRESSOR_PATH, PD_GAM_PKL_PATH, SMPL_MODEL_PATH
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-
-
-"""
-Adapted code, based on CARE-PD repo, for converting SMPL data to H36M format.
- """
 
 
 def main_world_only(cfg):

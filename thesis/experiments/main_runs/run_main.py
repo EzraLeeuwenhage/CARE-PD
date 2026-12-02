@@ -18,7 +18,7 @@ Usage:
   python -m thesis.experiments.main_runs.run_main --smoke --group main      # tiny end-to-end check
   python -m thesis.experiments.main_runs.run_main --group sweep             # Exp 0, 5 alphas x 3 seeds, ~20 min each
   python -m thesis.experiments.main_runs.run_main --name cond_oneshot       # ~2.5 h each
-  python -m thesis.experiments.main_runs.run_main --name joint_oneshot --alpha_label 0.05
+  python -m thesis.experiments.main_runs.run_main --name joint_oneshot --alpha_label 0.005
   python -m thesis.experiments.main_runs.run_main --name cond_ar
   python -m thesis.experiments.main_runs.run_main --name cond_oneshot --resume_from best   # after a divergence
 """
@@ -37,11 +37,11 @@ RUN_PREFIX = "Main"
 WANDB_GROUP = "main-runs"
 
 MAIN_PROTOCOL = {
-    # 50k (was 100k): the 100k cond_oneshot run diverged twice after ~60k steps; validation W1 had plateaued by ~40k
+    # 50k steps: a 100k-step cond_oneshot run diverged twice after ~60k steps; validation W1 had plateaued by ~40k
     "training.total_steps": 50_000,
     "training.num_validations": 35,
     "training.auto_resume": True,
-    "training.alpha_label": 0.05,  # only used by the joint model; overridden by --alpha_label
+    "training.alpha_label": 0.005,  # joint model only: the value chosen by the sweep (--alpha_label overrides)
     # Skips optimizer steps with a gradient spike (no-op in a run without spikes) and stops a diverged run
     "training.grad_spike_factor": 10.0,
     "training.wandb_eval_points": 3,  # anchor plots at the start, halfway and at the end

@@ -1,4 +1,19 @@
-"""TODO: Add proper citation for CARE-PD repo and authorship of code."""
+"""Helpers to convert SMPL sequences to Human3.6M (H36M) joints and to the 6D rotation format.
+
+Almost all of this file is copied from CARE-PD (Adeli et al., NeurIPS 2025,
+https://github.com/TaatiTeam/CARE-PD), which is MIT licensed. The licence text is in LICENSE next to this file.
+
+Copied without changes (original files in CARE-PD):
+  detect_standing_still, get_hip_vec_estimate_h36m, get_height_vec_estimate_h36m,
+  get_perpendicular_in_dir_of_nose, get_rotation_matrix, transform_seq_so_it_has_no_slope_h36m
+      data/preprocessing/trajectory_correction.py and trajectory_correction_amass.py
+  qrot, qrot_np, qnormalize, qbetween, qbetween_np, quaternion_to_matrix
+      utility/transforms/quaternion.py and data/preprocessing/smpl2h36m.py
+  axis_angle_to_quaternion, axis_angle_to_matrix, matrix_to_rotation_6d, get_6D_rep_from_24x3_pose
+      data/preprocessing/preprocessing_utils.py
+Adapted: generate_smpl_in_world (data/preprocessing/smpl2h36m.py and smpl2sixD.py).
+Written for this thesis: quat_to_scipy.
+"""
 
 import warnings
 
@@ -299,7 +314,7 @@ def quat_to_scipy(q):
 # Shared utils
 ######################
 def generate_smpl_in_world(smpl_model, sequence, down_sample_rate, down):
-    """Adapted to fit both SMPL2 h36m and 6D conversion functionality."""
+    """Adapted from CARE-PD (smpl2h36m.py, smpl2sixD.py): one version serves both the H36M and the 6D conversion."""
     frame_number = sequence["pose"].shape[0]
 
     if sequence["beta"].shape[0] != frame_number:

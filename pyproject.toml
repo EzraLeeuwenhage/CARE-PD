@@ -78,9 +78,10 @@ known-first-party = ["thesis"]
 
 [tool.ruff.lint.per-file-ignores]
 # E402: these patch NumPy / inspect before importing packages that need the old names.
-# B006-B008 in conversion_utils.py: the flagged functions are copied from CARE-PD and kept as they are.
-"thesis/src/care_pd/conversion_utils.py" = ["E402", "B006", "B007", "B008"]
+# B006-B008, D in conversion_utils.py and D in visualize_skel_walk_func.py: copied from CARE-PD, kept as they are.
+"thesis/src/care_pd/conversion_utils.py" = ["E402", "B006", "B007", "B008", "D"]
 "thesis/src/care_pd/smpl2h36m.py" = ["E402"]
+"thesis/src/care_pd/visualize_skel_walk_func.py" = ["D"]
 # E402: the warnings filter, torch precision and safe globals are set up between the imports
 "thesis/src/run_pipeline.py" = ["E402"]
 

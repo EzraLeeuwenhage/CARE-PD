@@ -16,7 +16,7 @@ Rules, checked in this order (first match decides), on the 0.5 s-smoothed planar
   4 variable gait    a freeze (>= 0.5 s), irregular speed (CV >= 0.25), a path >= 12% longer than the straight line,
                      or a heading change >= 25 deg after the observed frames
   5 steady walking   none of the above
-Gait termination is not a stratum (2026-11-05): almost all former cases slow down but keep walking.
+Gait termination is not a stratum: almost all former cases slow down but keep walking.
 
 Identifiers stay the label-file names of earlier runs; REPORT_NAMES gives the names used in the thesis.
 Usage (writes and checks the label file of the evaluated windows):

@@ -7,7 +7,7 @@ to design a zero-leakage subject-exclusive split.
 3. Builds the real train / eval / test datasets (AR and one-shot modes) from a config and verifies
    that their patient sets are disjoint.
 
-Usage: python -m thesis.scripts.walking_modes.compute_strata_data_split [config_path]
+Usage (from the repository root): python -m thesis.data_analysis.check_data_split [config_path]
 """
 
 import contextlib

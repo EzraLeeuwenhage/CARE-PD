@@ -1,6 +1,11 @@
-"""
-Unified preprocessing logic for SMPL input.
-Converts raw SMPL sequences to Canonicalized 3D Axis-Angle and 6D Continuous Rotations.
+"""Canonicalises the raw PD-GaM SMPL sequences and saves them as 3D axis-angle and 6D rotation arrays.
+
+Written for this thesis, inspired by the preprocessing of CARE-PD (Adeli et al., NeurIPS 2025,
+https://github.com/TaatiTeam/CARE-PD), which is MIT licensed. The licence text is in LICENSE next to this file.
+The helper functions (rotations, quaternions, floor alignment) are the copies in conversion_utils.py.
+
+Usage (from the repository root):
+  python -m thesis.src.care_pd.preprocess_datasets [-i PD-GaM.pkl] [-o OUTPUT_DIR] [--skip_val] [-n NUM_SAMPLES]
 """
 
 import argparse

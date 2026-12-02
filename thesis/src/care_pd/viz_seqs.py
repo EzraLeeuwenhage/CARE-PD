@@ -1,3 +1,11 @@
+"""Command line viewer for sequence files (.npz, .npy or a binary file), built on visualize_skel_walk_func.
+
+Adapted from utility/viz_seqs.py of CARE-PD (Adeli et al., NeurIPS 2025,
+https://github.com/TaatiTeam/CARE-PD), which is MIT licensed. The licence text is in LICENSE next to this file.
+Added to the original: selecting one sequence (-k), heel strikes (-hs), severity labels (-l) and finding the files
+of a run automatically (--auto, --gen, --use-hs, --use-lbl); see thesis/README.md for examples.
+"""
+
 import argparse
 import json
 import os

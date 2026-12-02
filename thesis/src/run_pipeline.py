@@ -370,8 +370,8 @@ def main(cfg):
         max_epochs=epochs,
         max_steps=cfg["training"].get("max_steps")
         or -1,  # optional early stop; the LR schedule still follows total_steps
-        precision="bf16-mixed",  # Solves attention overflows
-        gradient_clip_val=gradient_clip_val,  # Solves gradient shocks
+        precision="bf16-mixed",
+        gradient_clip_val=gradient_clip_val,
         accelerator="auto",
         devices=1,
         check_val_every_n_epoch=val_interval,

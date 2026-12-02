@@ -1,3 +1,12 @@
+"""Matplotlib viewer for skeleton sequences (H36M, SMPL, NTU and AMASS joint layouts).
+
+Adapted from utility/visualize_skel_walk_func.py of CARE-PD (Adeli et al., NeurIPS 2025,
+https://github.com/TaatiTeam/CARE-PD), which is MIT licensed. The licence text is in LICENSE next to this file.
+Copied without changes: the joint-path definitions and PauseAnimation. Adapted: visualize_sequence and
+visualize_sequence_3d (they also take heel strikes and the severity class, which is shown in the title, and use
+a fixed camera view). The 2D viewer of the original is not included.
+"""
+
 import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.animation import FuncAnimation

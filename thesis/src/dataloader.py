@@ -650,7 +650,7 @@ class OverfitWrapper(Dataset):
             print(f"\n[OVERFIT MODE] Mode: {self.gen_mode.upper()} locked to sequence: '{self.locked_key}'")
             print(f"  -> Evaluation span: [000 -> {max_trained_frames:03d}] frames")
 
-        # BUG 3 FIX: Only expand epoch size for training. Keep validation fast and non-bloated.
+        # Only the training set gets a longer epoch; validation passes over each sequence once
         batch_size = cfg["training"].get("batch_size", 32)
         self.epoch_size = (batch_size * 10) if self.mode == "train" else max(1, len(self.valid_indices))
 
