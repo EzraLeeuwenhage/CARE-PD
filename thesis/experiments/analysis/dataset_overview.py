@@ -20,13 +20,8 @@ import pandas as pd
 
 from thesis.experiments.analysis.plot_style import CLASS_COLORS, INK, INK2, STRATA_COLORS, SURFACE
 from thesis.experiments.common import DEFAULT_CONFIG, load_protocol_config, repo_path, results_dir
-from thesis.src.dataloader import (
-    compute_patient_stratified_splits,
-    extract_patient_id,
-    load_cached_raw_data,
-    normalize_clip_key,
-    walking_strata_label_path,
-)
+from thesis.src.data_splits import compute_patient_stratified_splits, extract_patient_id, normalize_clip_key
+from thesis.src.dataloader import load_cached_raw_data, walking_strata_label_path
 from thesis.src.walking_strata import REPORT_NAMES, STRATA
 
 DARK_TEXT = {"#86b6ef", "#e87ba4"}  # fills that need dark ink for the count

@@ -2,7 +2,8 @@ import numpy as np
 import torch
 from tqdm.auto import tqdm
 
-from thesis.src.utils.pipeline_utils import compute_label_diagnostics, unpack_inference_outputs
+from thesis.src.utils.label_metrics import compute_label_diagnostics
+from thesis.src.utils.pipeline_utils import unpack_inference_outputs
 
 
 @torch.no_grad()

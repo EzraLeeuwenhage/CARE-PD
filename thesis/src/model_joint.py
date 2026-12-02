@@ -16,7 +16,7 @@ from thesis.src.model_backbones import (
     sub,
 )
 from thesis.src.model_conditional import ConditionalBaselineModel
-from thesis.src.utils.pipeline_utils import compute_label_diagnostics, without_per_class_label_metrics
+from thesis.src.utils.label_metrics import compute_label_diagnostics, without_per_class_label_metrics
 
 
 def ctmc_jump_step(y_current, logits, tau, dt, num_classes):

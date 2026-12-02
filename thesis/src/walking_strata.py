@@ -156,7 +156,7 @@ def label_recordings(trans_by_key, min_travel=MIN_TRAVEL):
 
 def load_root_positions(npz_path=CANONICAL_3D_PATH):
     """{base key: canonical root positions (T, 3)} of every PD-GaM recording, as the dataloader reads them."""
-    from thesis.src.dataloader import normalize_clip_key
+    from thesis.src.data_splits import normalize_clip_key
 
     data = np.load(npz_path, allow_pickle=True)
     out = {}

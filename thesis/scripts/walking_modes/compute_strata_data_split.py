@@ -20,13 +20,13 @@ from pathlib import Path
 
 import numpy as np
 
-from thesis.src.dataloader import (
-    BaseSMPLDataset,
+from thesis.src.data_splits import (
     compute_patient_stratified_splits,
     extract_patient_id,
     normalize_clip_key,
     verify_no_patient_leakage,
 )
+from thesis.src.dataloader import BaseSMPLDataset
 from thesis.src.paths import CANONICAL_3D_PATH, SEVERITY_LABELS_PATH, STRATA_LABELS_PATH
 from thesis.src.utils.pipeline_utils import load_config
 from thesis.src.walking_strata import STRATA

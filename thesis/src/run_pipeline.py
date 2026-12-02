@@ -30,12 +30,9 @@ from thesis.src.evaluate_smpl import SMPLEvaluator
 from thesis.src.model_conditional import ConditionalBaselineModel
 from thesis.src.model_joint import JointBaselineModel
 from thesis.src.sample import generate_trajectories
-from thesis.src.utils.pipeline_utils import (
-    evaluate_and_plot_distributions,
-    format_and_convert,
-    load_config,
-    without_per_class_label_metrics,
-)
+from thesis.src.utils.evaluation_tracks import evaluate_and_plot_distributions, format_and_convert
+from thesis.src.utils.label_metrics import without_per_class_label_metrics
+from thesis.src.utils.pipeline_utils import load_config
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 CONFIG_PATH = "thesis/configs/spatiotemporal_3d.yaml"

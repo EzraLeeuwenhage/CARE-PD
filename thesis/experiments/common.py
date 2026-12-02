@@ -21,7 +21,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from thesis.src.dataloader import FullSequenceSMPLDataset, extract_patient_id, normalize_clip_key
+from thesis.src.data_splits import extract_patient_id, normalize_clip_key
+from thesis.src.dataloader import FullSequenceSMPLDataset
+from thesis.src.utils.pipeline_utils import load_config
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # CARE-PD/ (this file: CARE-PD/thesis/experiments/common.py)
@@ -42,8 +44,6 @@ def apply_overrides(cfg, overrides):
 
 def load_protocol_config(config_path=DEFAULT_CONFIG):
     """The reference experiment configuration (protocol.yaml): conditional, one-shot, spatiotemporal, 350 epochs."""
-    from thesis.src.utils.pipeline_utils import load_config
-
     return load_config(config_path)
 
 
@@ -59,7 +59,6 @@ def saved_run_dirs(config=DEFAULT_CONFIG, include_priors=True):
     Ablation runs live in thesis/data/processed/Ablation-Cond-OneShot-<name>/ (see ablations/run_ablation.py).
     """
     from thesis.experiments.ablations.run_ablation import ALL_RUNS, build_cfg
-    from thesis.src.utils.pipeline_utils import load_config
 
     base = load_config(config)
     dirs = {name: Path(build_cfg(base, name)["paths"]["output_dir"]) for name in ALL_RUNS}

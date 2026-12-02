@@ -17,12 +17,9 @@ from thesis.src.generate_prior import generate_label_prior
 from thesis.src.model_backbones import generate_x0
 from thesis.src.paths import H36M_REGRESSOR_PATH, SMPL_MODEL_PATH
 from thesis.src.sample import generate_trajectories
-from thesis.src.utils.pipeline_utils import (
-    evaluate_and_plot_distributions,
-    format_and_convert,
-    render_anchor_gifs,
-    without_per_class_label_metrics,
-)
+from thesis.src.utils.anchor_rendering import render_anchor_gifs
+from thesis.src.utils.evaluation_tracks import evaluate_and_plot_distributions, format_and_convert
+from thesis.src.utils.label_metrics import without_per_class_label_metrics
 from thesis.src.utils.selection_metrics import SelectionMetricTracker
 from thesis.src.utils.visualization_utils import plot_physical_realism_tracking, plot_stationary_norm_energy_tracking
 
