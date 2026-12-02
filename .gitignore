@@ -30,8 +30,6 @@ __pycache__/
 # data: raw and processed data are downloaded / generated locally
 thesis/data/processed/
 thesis/data/raw/**
-!thesis/data/raw/**/
-!thesis/data/raw/PD-GaM/dataset.md
 
 # small files the code needs to run
 !thesis/data/care_pd_preprocessing/J_regressor_h36m_correct.npy

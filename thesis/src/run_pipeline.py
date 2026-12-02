@@ -290,7 +290,7 @@ def main(cfg):
     out_dir_path = Path(cfg["paths"]["output_dir"])
     out_dir_path.mkdir(parents=True, exist_ok=True)
 
-    local_wandb_dir = Path(os.environ.get("WANDB_DIR", "/content/wandb_runtime"))
+    local_wandb_dir = Path(os.environ.get("WANDB_DIR", out_dir_path))
     local_wandb_dir.mkdir(parents=True, exist_ok=True)
 
     apply_auto_resume(cfg, out_dir_path)

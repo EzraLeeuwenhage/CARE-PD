@@ -82,7 +82,7 @@ training:
   track_branch_grads: false     # Set to true only during diagnostic runs to avoid 2 overhead
   gradient_clip_val: 2.0        # Determines the maximum gradient norm (prevents gradient explosions/shocks)
   alpha_trans: 0.50             # Mixing weight [0, 1] balancing translation vs. pose
-  alpha_label: 0.05             # Mixing weight [0, 1] balancing CTMC label vs. motion
+  alpha_label: 0.005             # Mixing weight [0, 1] balancing CTMC label vs. motion
   prefix_cond_dropout: 0.00     # Dropout probability for prefix conditioning to prevent over-reliance
   pose_loss_scale: 1.0          # 1:1 balance between normalized pose and normalized trans
   mag_loss_weight: 0.00         # L1 velocity magnitude penalty on root translation to prevent speed/step shrinkage

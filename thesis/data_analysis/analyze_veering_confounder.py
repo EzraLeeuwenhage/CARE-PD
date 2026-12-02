@@ -6,10 +6,13 @@ removes the effect. It prints the Pearson correlations between distance and veer
 and severity and normalised veering, and shows three panels. Sequences that move less than 1 cm forward are
 skipped.
 
-The input is a file of H36M sequences in world coordinates and `pd_gam_labels.json`; the paths are set at the
-bottom of the file.
+The input is a file of H36M sequences in world coordinates and `pd_gam_labels.json`. The thesis used the H36M version
+of PD-GaM that CARE-PD provides (`h36m_3d_world_floorXZZplus_30f_or_longer.npz`).
+
+Usage (from the repository root): python -m thesis.data_analysis.analyze_veering_confounder [--npz FILE]
 """
 
+import argparse
 import json
 from pathlib import Path
 
@@ -18,6 +21,8 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from scipy.stats import pearsonr
+
+from thesis.src.paths import SEVERITY_LABELS_PATH
 
 
 def analyze_veering_confounders(npz_path, labels_path):
@@ -127,6 +132,11 @@ def analyze_veering_confounders(npz_path, labels_path):
 
 
 if __name__ == "__main__":
-    npz_path = Path("thesis/data/raw/PD-GaM/h36m/h36m_3d_world_floorXZZplus_30f_or_longer.npz")
-    labels_path = Path("thesis/data/metadata/pd_gam_labels.json")
-    analyze_veering_confounders(npz_path, labels_path)
+    parser = argparse.ArgumentParser(description="Veering against distance walked and severity class.")
+    parser.add_argument(
+        "--npz",
+        default="thesis/data/raw/PD-GaM/h36m/h36m_3d_world_floorXZZplus_30f_or_longer.npz",
+        help="H36M sequences in world coordinates (PD-GaM, h36m format of CARE-PD)",
+    )
+    args = parser.parse_args()
+    analyze_veering_confounders(Path(args.npz), Path(SEVERITY_LABELS_PATH))
